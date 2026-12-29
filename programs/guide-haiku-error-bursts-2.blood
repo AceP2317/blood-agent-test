@@ -1,0 +1,121 @@
+namespace app
+
+/// One ERROR entry: its service, its time in seconds, and its time text as written.
+struct Rec { service: str, t: i64, text: str }
+
+/// The worst burst of one service.
+struct Res { service: str, count: u64, start: str }
+
+/// Splits a line on spaces, dropping empty pieces.
+fn fields(l: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let parts = l.split(" ")
+    for p in parts {
+        if !p.is_empty() {
+            out.push(p.clone())
+        }
+    }
+    out
+}
+
+/// Reads the decimal digits at positions a..b of s.
+fn digits(s: str, a: u64, b: u64) -> i64 {
+    loop (i: u64 = a, acc: i64 = 0) {
+        if i >= b {
+            break acc
+        }
+        continue(i + 1, acc * 10 + (s.byte(i) - 48).to_i64())
+    }
+}
+
+/// Days from 1970-01-01 to the given civil date (proleptic Gregorian).
+fn days_from_civil(y0: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y0 - 1 } else { y0 }
+    let mp = if m > 2 { m - 3 } else { m + 9 }
+    let era = y / 400
+    let yoe = y - era * 400
+    let doy = (153 * mp + 2) / 5 + d - 1
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    era * 146097 + doe - 719468
+}
+
+/// Seconds since the epoch for a `YYYY-MM-DDTHH:MM:SS` text.
+fn to_secs(s: str) -> i64 {
+    let days = days_from_civil(digits(s, 0, 4), digits(s, 5, 7), digits(s, 8, 10))
+    days * 86400 + digits(s, 11, 13) * 3600 + digits(s, 14, 16) * 60 + digits(s, 17, 19)
+}
+
+/// The worst burst of each service that has any ERROR entries, ordered by count then name.
+fn worst_bursts(text: str) -> Vec<Res> {
+    let recs: Vec<Rec> = []
+    for line in text.lines() {
+        let f = fields(line.trim())
+        if f.len() >= 3 && f[1] == "ERROR" {
+            recs.push(Rec { service: f[2].clone(), t: to_secs(f[0]), text: f[0].clone() })
+        }
+    }
+    recs.sort_by { a, b =>
+        match a.service.cmp(b.service) {
+            .Equal => a.t.cmp(b.t),
+            o => o,
+        }
+    }
+    let results: Vec<Res> = []
+    let n = recs.len()
+    let lo: u64 = 0
+    while lo < n {
+        let hi = lo
+        while hi < n && recs[hi].service == recs[lo].service {
+            hi += 1
+        }
+        // Window starting at entry i holds entries i..j, all within 59 seconds of t[i].
+        let best: u64 = 0
+        let best_i = lo
+        let j = lo
+        let i = lo
+        while i < hi {
+            if j < i {
+                j = i
+            }
+            while j < hi && recs[j].t - recs[i].t < 60 {
+                j += 1
+            }
+            if j - i > best {
+                best = j - i
+                best_i = i
+            }
+            i += 1
+        }
+        if best >= 3 {
+            results.push(Res { service: recs[lo].service.clone(), count: best, start: recs[best_i].text.clone() })
+        }
+        lo = hi
+    }
+    results.sort_by { a, b =>
+        match b.count.cmp(a.count) {
+            .Equal => a.service.cmp(b.service),
+            o => o,
+        }
+    }
+    results
+}
+
+/// The output text for a log.
+fn report(text: str) -> str {
+    let bursts = worst_bursts(text)
+    if bursts.is_empty() {
+        return "no bursts\n"
+    }
+    let out = ""
+    for r in bursts {
+        out.push("${r.service} ${r.count} ${r.start}\n")
+    }
+    out
+}
+
+pub fn main() fails { std.sys.IoError, std.Malformed } {
+    provide { std.sys.Host } {
+        let text = std.sys.Fs.read_text("service.log")?
+        std.sys.Stdio.write_out(report(text))?
+    }
+}

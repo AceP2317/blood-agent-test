@@ -1,0 +1,68 @@
+namespace app
+
+/// What is known about the deliveries promised in one month.
+@derive(Copy)
+pub struct Stat {
+    received: u64
+    late: u64
+    worst: i64
+    open: u64
+}
+
+/// Counts per `YYYY-MM` of the promised date. The first line is the header.
+pub fn tally(text: str) -> Map<str, Stat> fails { std.Malformed } {
+    let months: Map<str, Stat> = Map.new()
+    let header = true
+    for line in text.lines() {
+        if header {
+            header = false
+            continue
+        }
+        if line.trim().is_empty() { continue }
+        let cells = line.split(",")
+        let n = cells.len()
+        if n < 4 { fail std.Malformed { at: line.len() } }
+        // The dates are the last two cells, whatever the vendor holds.
+        let promised = cells[n - 2].trim()
+        let received = cells[n - 1].trim()
+        let due = std.time.days_from_civil(std.time.parse_date(promised)?)
+        let month = promised[0..7]
+        let s = months.lookup(month) ?? Stat { received: 0, late: 0, worst: 0, open: 0 }
+        if received.is_empty() {
+            s.open += 1
+        } else {
+            let days = std.time.days_from_civil(std.time.parse_date(received)?) - due
+            s.received += 1
+            if days > 0 {
+                s.late += 1
+                if days > s.worst { s.worst = days }
+            }
+        }
+        months.insert(month.clone(), s)
+    }
+    months
+}
+
+/// The on-time percent with one decimal, half rounded up, or `-` with nothing received.
+pub fn percent(s: Stat) -> str {
+    if s.received == 0 { return "-" }
+    let tenths = ((s.received - s.late) * 2000 + s.received) / (s.received * 2)
+    "${tenths / 10}.${tenths % 10}"
+}
+
+pub fn report(months: Map<str, Stat>) -> str {
+    let names = months.keys()
+    names.sort()
+    let out = ""
+    for name in names {
+        if months.lookup(name) is .Some(s) {
+            out.push("$name received=${s.received} late=${s.late} ontime=${percent(s)} worst=${s.worst} open=${s.open}\n")
+        }
+    }
+    out
+}
+
+pub fn main() needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let text = std.sys.Fs.read_text("receipts.csv")?
+    std.sys.Stdio.write_out(report(tally(text)?))?
+}

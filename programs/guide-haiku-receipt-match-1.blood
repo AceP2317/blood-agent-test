@@ -1,0 +1,110 @@
+namespace app
+
+/// A purchase order line that received goods.
+struct OrderLine { po: str, line: i64 }
+
+/// Map key for an order line. A CSV field cannot hold a newline, so it is a safe separator.
+fn key_text(po: str, line: i64) -> str {
+    "$po\n${line}"
+}
+
+/// The data rows of a CSV text: the header (first line) and blank lines are dropped.
+fn data_rows(text: str) -> Vec<str> {
+    let rows: Vec<str> = []
+    let lines = text.lines()
+    for i in 0..lines.len() {
+        let row = lines[i].trim()
+        if i > 0 && !row.is_empty() {
+            rows.push(row)
+        }
+    }
+    rows
+}
+
+/// Cents as dollars with two decimal places, such as 62.00 or 0.05.
+fn money(cents: i64) -> str {
+    let neg = cents < 0
+    let a = if neg { 0 - cents } else { cents }
+    let pad = if a % 100 < 10 { "0" } else { "" }
+    let sign = if neg { "-" } else { "" }
+    "$sign${a / 100}.$pad${a % 100}"
+}
+
+/// The full report for the receipts and invoices CSV texts.
+pub fn report(receipts_text: str, invoices_text: str) -> str fails { std.Malformed, std.Overflow } {
+    // Quantity still available per order line, and the order lines that have receipts.
+    let avail: Map<str, i64> = Map.new()
+    let orders: Vec<OrderLine> = []
+    let receipt_rows = data_rows(receipts_text)
+    for row in receipt_rows {
+        let f = row.split(",")
+        let po = f[0].trim()
+        let ln = std.num.parse_i64(f[1].trim())?
+        let qty = std.num.parse_i64(f[2].trim())?
+        let k = key_text(po, ln)
+        if !avail.contains(k) {
+            orders.push(OrderLine { po, line: ln })
+        }
+        let cur = avail.lookup(k) ?? 0
+        avail.insert(k, cur + qty)
+    }
+
+    let out = ""
+    let matched_n: i64 = 0
+    let matched_amt: i64 = 0
+    let short_n: i64 = 0
+    let short_amt: i64 = 0
+    let none_n: i64 = 0
+    let none_amt: i64 = 0
+
+    let invoice_rows = data_rows(invoices_text)
+    for row in invoice_rows {
+        let f = row.split(",")
+        let inv = f[0].trim()
+        let po = f[1].trim()
+        let ln = std.num.parse_i64(f[2].trim())?
+        let qty = std.num.parse_i64(f[3].trim())?
+        let amount = std.num.parse_i64(f[4].trim())?
+        let k = key_text(po, ln)
+        let have = avail.lookup(k) ?? 0
+        if have <= 0 {
+            out.push("$inv: no receipt\n")
+            none_n += 1
+            none_amt += amount
+        } else if have >= qty {
+            out.push("$inv: matched\n")
+            matched_n += 1
+            matched_amt += amount
+            avail.insert(k, have - qty)
+        } else {
+            out.push("$inv: short ${qty - have}\n")
+            short_n += 1
+            short_amt += amount
+            avail.insert(k, 0)
+        }
+    }
+
+    out.push("matched $matched_n ${money(matched_amt)}\n")
+    out.push("short $short_n ${money(short_amt)}\n")
+    out.push("no receipt $none_n ${money(none_amt)}\n")
+
+    orders.sort_by { a, b =>
+        match a.po.cmp(b.po) {
+            .Equal => a.line.cmp(b.line),
+            o => o,
+        }
+    }
+    for o in orders {
+        let q = avail.lookup(key_text(o.po, o.line)) ?? 0
+        if q > 0 {
+            out.push("left ${o.po} ${o.line} $q\n")
+        }
+    }
+    out
+}
+
+pub fn main() needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    let receipts = std.sys.Fs.read_text("receipts.csv")?
+    let invoices = std.sys.Fs.read_text("invoices.csv")?
+    std.sys.Stdio.write_out(report(receipts, invoices)?)?
+}

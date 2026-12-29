@@ -1,0 +1,8 @@
+part,description,on_hand,daily_use
+K200,"plate, 3"" wide",999,100
+K100,hinge,50,5
+K400,"""short"" screw",20,8
+K300,seal,5,2
+K500,motor,-3,4
+K600,cap,0,0
+K700,"spring",151,60

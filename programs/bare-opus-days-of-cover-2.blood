@@ -1,0 +1,119 @@
+namespace app
+
+struct Part {
+    name: str,
+    desc: str,
+    hand: i64,
+    rate: i64,
+}
+
+// Exact comparison of a/b with c/d (b, d > 0) without overflow: -1, 0 or 1.
+fn compare_ratio(a0: i64, b0: i64, c0: i64, d0: i64) -> i64 {
+    let a = a0
+    let b = b0
+    let c = c0
+    let d = d0
+    let sign: i64 = 1
+    while true {
+        let q1 = a / b
+        let q2 = c / d
+        if q1 < q2 {
+            return 0 - sign
+        }
+        if q1 > q2 {
+            return sign
+        }
+        let r1 = a % b
+        let r2 = c % d
+        if r1 == 0 && r2 == 0 {
+            return 0
+        }
+        if r1 == 0 {
+            return 0 - sign
+        }
+        if r2 == 0 {
+            return sign
+        }
+        a = b
+        b = r1
+        c = d
+        d = r2
+        sign = 0 - sign
+    }
+    return 0
+}
+
+fn order(a: Part, b: Part) -> Ordering {
+    let zero: i64 = 0
+    let c = compare_ratio(a.hand, a.rate, b.hand, b.rate)
+    if c != 0 {
+        return c.cmp(zero)
+    }
+    return a.name.cmp(b.name)
+}
+
+// First decimal digit of rem/rate, cut, where 0 <= rem < rate.
+fn tenth(rem: i64, rate: i64) -> i64 {
+    let digit: i64 = 0
+    let acc: i64 = 0
+    let i: i64 = 0
+    while i < 10 {
+        if acc >= rate - rem {
+            acc = acc - (rate - rem)
+            digit = digit + 1
+        } else {
+            acc = acc + rem
+        }
+        i = i + 1
+    }
+    return digit
+}
+
+fn unquote(s: str) -> str {
+    if s.len() >= 2 && s.starts_with("\"") && s.ends_with("\"") {
+        return s[1..s.len() - 1].clone().replace("\"\"", "\"")
+    }
+    return s.clone()
+}
+
+fn main() -> () needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    let text = std.sys.Fs.read_text("stock.csv")?.replace("\r", "")
+    let lines = text.split("\n")
+    let total: i64 = 0
+    let header = true
+    let parts: Vec<Part> = []
+    for line in lines {
+        if header {
+            header = false
+            continue
+        }
+        if line.len() == 0 {
+            continue
+        }
+        total = total + 1
+        let f = line.split(",")
+        let k = f.len()
+        let hand = f[k - 2].parse_i64()?
+        let rate = f[k - 1].parse_i64()?
+        if hand < 0 {
+            hand = 0
+        }
+        if rate > 0 && hand / rate < 10 {
+            let raw = line[f[0].len() + 1..line.len() - f[k - 1].len() - f[k - 2].len() - 2].clone()
+            parts.push(Part { name: f[0].clone(), desc: unquote(raw), hand: hand, rate: rate })
+        }
+    }
+    parts.sort_by(|a, b| order(a, b))
+    // Output goes out in chunks of a few kilobytes.
+    let buf = ""
+    for p in parts {
+        let whole = p.hand / p.rate
+        let digit = tenth(p.hand % p.rate, p.rate)
+        buf = "${buf}${p.name}|${p.desc}|${whole}.${digit}\n"
+        if buf.len() > 4000 {
+            std.sys.Stdio.write_out(buf)?
+            buf = ""
+        }
+    }
+    std.sys.Stdio.write_out("${buf}${parts.len()} of ${total} parts under 10 days\n")?
+}

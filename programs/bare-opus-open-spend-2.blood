@@ -1,0 +1,89 @@
+namespace app
+
+struct Vendor {
+    name: str,
+    lines: i64,
+    total: i64,
+}
+
+fn parse_scaled(s: str, want: i64) -> i64 {
+    let value: i64 = 0
+    let places: i64 = 0
+    let seen_dot = false
+    let negative = false
+    for b in std.bytes.of_str(s) {
+        if b == 46 {
+            seen_dot = true
+        } else if b == 45 {
+            negative = true
+        } else if b >= 48 && b <= 57 {
+            value = value * 10 + (b.to_i64() - 48)
+            if seen_dot {
+                places = places + 1
+            }
+        }
+    }
+    while places < want {
+        value = value * 10
+        places = places + 1
+    }
+    if negative { 0 - value } else { value }
+}
+
+fn money(total: i64) -> str {
+    let shifted = total + 50
+    let cents = shifted / 100
+    if shifted < 0 && cents * 100 != shifted {
+        cents = cents - 1
+    }
+    let sign = ""
+    if cents < 0 {
+        sign = "-"
+        cents = 0 - cents
+    }
+    let rest = cents % 100
+    let pad = if rest < 10 { "0" } else { "" }
+    "${sign}${cents / 100}.${pad}${rest}"
+}
+
+fn main() needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let text = std.sys.Fs.read_text("lines.csv")?
+    let index: Map<str, u64> = Map.new()
+    let vendors: Vec<Vendor> = Vec.new()
+    let first = true
+    let count: i64 = 0
+    let sum: i64 = 0
+    for raw in std.text.split(text, "\n") {
+        let row = std.text.trim(raw)
+        if row == "" {
+            continue
+        }
+        if first {
+            first = false
+            continue
+        }
+        let f = std.text.split(row, ",")
+        if std.text.trim(f[5]) != "open" {
+            continue
+        }
+        let name = std.text.trim(f[2])
+        let amount = parse_scaled(std.text.trim(f[3]), 0) * parse_scaled(std.text.trim(f[4]), 4)
+        count = count + 1
+        sum = sum + amount
+        let i = index.get(name) ?? vendors.len()
+        if i < vendors.len() {
+            vendors[i].lines = vendors[i].lines + 1
+            vendors[i].total = vendors[i].total + amount
+        } else {
+            index.insert(name.clone(),vendors.len())
+            vendors.push(Vendor { name: name, lines: 1, total: amount })
+        }
+    }
+    vendors.sort_by(|a, b| if a.total != b.total { b.total.cmp(a.total) } else { a.name.cmp(b.name) })
+    let out: Vec<str> = Vec.new()
+    for v in vendors {
+        out.push("${v.name},${v.lines},${money(v.total)}\n")
+    }
+    out.push("TOTAL,${count},${money(sum)}\n")
+    std.sys.Stdio.write_out(std.text.join(out, ""))?
+}

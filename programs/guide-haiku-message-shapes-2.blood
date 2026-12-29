@@ -1,0 +1,130 @@
+namespace app
+
+// Index of the first space at or after `from`, or the length of `s` when there is none.
+priv fn space_from(s: str, from: u64) -> u64 {
+    let k = from
+    while k < s.len() && s.byte(k) != ' ' {
+        k += 1
+    }
+    k
+}
+
+// The shape of a message: each double quote, the next double quote and the text between
+// them become "*"; then each unbroken run of digits becomes #. A quote with no partner stays.
+priv fn shape(msg: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let n = msg.len()
+    let i: u64 = 0
+    let prev_digit = false
+    while i < n {
+        let c = msg.byte(i)
+        if c == '"' {
+            let j = i + 1
+            while j < n && msg.byte(j) != '"' {
+                j += 1
+            }
+            if j < n {
+                out.push_byte('"')
+                out.push_byte('*')
+                out.push_byte('"')
+                i = j + 1
+            } else {
+                out.push_byte('"')
+                i += 1
+            }
+            prev_digit = false
+        } else if c >= '0' && c <= '9' {
+            if !prev_digit {
+                out.push_byte('#')
+            }
+            prev_digit = true
+            i += 1
+        } else {
+            out.push_byte(c)
+            prev_digit = false
+            i += 1
+        }
+    }
+    out.to_str() ?? ""
+}
+
+// The "LEVEL shape" key of one log line, or "" for an INFO entry or a line that is not an entry.
+priv fn key_of(line: str) -> str {
+    let n = line.len()
+    let sp1 = space_from(line, 0)
+    if sp1 >= n {
+        return ""
+    }
+    let start = sp1 + 1
+    let sp2 = space_from(line, start)
+    let level = line[start..sp2]
+    if level.is_empty() || level == "INFO" {
+        return ""
+    }
+    let mstart = if sp2 < n { sp2 + 1 } else { n }
+    "$level ${shape(line[mstart..n])}"
+}
+
+// `s` padded on the left with spaces to at least `width` characters.
+priv fn padded(n: u64, width: u64) -> str {
+    let digits = "${n}"
+    let out = ""
+    let k = digits.len()
+    while k < width {
+        out.push(" ")
+        k += 1
+    }
+    out.push(digits)
+    out
+}
+
+priv struct Group { count: u64, level: str, shape: str }
+
+// The report: the five most common (level, shape) groups, one "count LEVEL shape" per line.
+priv fn report(text: str) -> str {
+    let counts: Map<str, u64> = Map.new()
+    for line in text.lines() {
+        let key = key_of(line)
+        if !key.is_empty() {
+            let old = counts.lookup(key) ?? 0
+            counts.insert(key, old + 1)
+        }
+    }
+
+    let groups: Vec<Group> = []
+    counts.for_each { key, count =>
+        let sp = space_from(key, 0)
+        let level: str = "${key[0..sp]}"
+        let shape: str = "${key[sp + 1..]}"
+        groups.push(Group { count, level, shape })
+    }
+    groups.sort_by { a, b =>
+        match b.count.cmp(a.count) {
+            .Equal => match a.shape.cmp(b.shape) {
+                .Equal => a.level.cmp(b.level),
+                o => o,
+            },
+            o => o,
+        }
+    }
+
+    let out = ""
+    for i in 0..std.num.min(groups.len(), 5) {
+        out.push("${padded(groups[i].count, 5)} ${groups[i].level} ${groups[i].shape}\n")
+    }
+    out
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    try {
+        let text = std.sys.Fs.read_text("app.log")?
+        std.sys.Stdio.write_out(report(text))?
+        0
+    } catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("cannot read app.log")
+            1
+        },
+        std.Malformed { .. } => 2,
+    }
+}

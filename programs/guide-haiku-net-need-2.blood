@@ -1,0 +1,168 @@
+namespace app
+
+/// One output line: a part with its gross need, the amount taken from stock, and its net need.
+pub struct PartLine {
+    name: str,
+    gross: u64,
+    stock: u64,
+    net: u64,
+}
+
+/// Map a part name to a dense index, adding it to `names` the first time it is seen.
+fn intern(mut index: Map<str, u64>, mut names: Vec<str>, name: str) -> u64 {
+    match index.lookup(name) {
+        .Some(i) => i,
+        .None => {
+            let id = names.len()
+            index.insert(name.clone(), id)
+            names.push(name.clone())
+            id
+        }
+    }
+}
+
+/// The trimmed, non-blank lines of a CSV text after its header line.
+fn data_lines(text: str) -> Vec<str> {
+    let all = text.lines()
+    let out: Vec<str> = []
+    for i in 1..all.len() {
+        let l = all[i].trim()
+        if !l.is_empty() {
+            out.push(l)
+        }
+    }
+    out
+}
+
+/// Compute the lines of the build plan from the three CSV texts.
+pub fn solve(bom: str, stock: str, demand: str) -> str fails { std.Malformed, std.Overflow } {
+    let index: Map<str, u64> = Map.new()
+    let names: Vec<str> = []
+
+    // Edges of the bill of materials, parent -> child with qty.
+    let ep: Vec<u64> = []
+    let ec: Vec<u64> = []
+    let eq: Vec<u64> = []
+    for line in data_lines(bom) {
+        let f = line.split(",")
+        let p = intern(mut index, mut names, f[0].trim())
+        let c = intern(mut index, mut names, f[1].trim())
+        let q = std.num.parse_u64(f[2].trim())?
+        ep.push(p)
+        ec.push(c)
+        eq.push(q)
+    }
+
+    // Stock on hand, by part.
+    let si: Vec<u64> = []
+    let sq: Vec<u64> = []
+    for line in data_lines(stock) {
+        let f = line.split(",")
+        let p = intern(mut index, mut names, f[0].trim())
+        let q = std.num.parse_u64(f[1].trim())?
+        si.push(p)
+        sq.push(q)
+    }
+
+    // Demand, by part; repeated rows add up.
+    let di: Vec<u64> = []
+    let dq: Vec<u64> = []
+    for line in data_lines(demand) {
+        let f = line.split(",")
+        let p = intern(mut index, mut names, f[0].trim())
+        let q = std.num.parse_u64(f[1].trim())?
+        di.push(p)
+        dq.push(q)
+    }
+
+    let n = names.len()
+    let m = ep.len()
+
+    let gross: Vec<u64> = Vec.filled(n, 0)
+    let on_hand: Vec<u64> = Vec.filled(n, 0)
+    let net_need: Vec<u64> = Vec.filled(n, 0)
+    let indeg: Vec<u64> = Vec.filled(n, 0)
+    let start: Vec<u64> = Vec.filled(n + 1, 0)
+
+    for k in 0..si.len() {
+        on_hand[si[k]] = sq[k]
+    }
+    for k in 0..di.len() {
+        gross[di[k]] += dq[k]
+    }
+
+    // Compressed adjacency: the children of part p are adj_c/adj_q[start[p]..start[p+1]].
+    for e in 0..m {
+        indeg[ec[e]] += 1
+        start[ep[e] + 1] += 1
+    }
+    for i in 0..n {
+        start[i + 1] += start[i]
+    }
+    let fill: Vec<u64> = start.clone()
+    let adj_c: Vec<u64> = Vec.filled(m, 0)
+    let adj_q: Vec<u64> = Vec.filled(m, 0)
+    for e in 0..m {
+        let p = ep[e]
+        let slot = fill[p]
+        adj_c[slot] = ec[e]
+        adj_q[slot] = eq[e]
+        fill[p] += 1
+    }
+
+    // Topological order: a part is handled only after all its parents, so its gross need is final.
+    let order: Vec<u64> = []
+    for v in 0..n {
+        if indeg[v] == 0 {
+            order.push(v)
+        }
+    }
+    let head = 0
+    while head < order.len() {
+        let p = order[head]
+        head += 1
+        let net = if gross[p] > on_hand[p] { gross[p] - on_hand[p] } else { 0 }
+        net_need[p] = net
+        for k in start[p]..start[p + 1] {
+            let c = adj_c[k]
+            gross[c] += net * adj_q[k]
+            indeg[c] -= 1
+            if indeg[c] == 0 {
+                order.push(c)
+            }
+        }
+    }
+
+    let rows: Vec<PartLine> = []
+    for v in 0..n {
+        if gross[v] > 0 {
+            rows.push(PartLine {
+                name: names[v].clone(),
+                gross: gross[v],
+                stock: gross[v] - net_need[v],
+                net: net_need[v],
+            })
+        }
+    }
+    rows.sort_by { a, b => a.name.cmp(b.name) }
+
+    let out = ""
+    for r in rows {
+        out.push("${r.name} gross ${r.gross} stock ${r.stock} net ${r.net}\n")
+    }
+    out
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    try {
+        let bom = std.sys.Fs.read_text("bom.csv")?
+        let stock = std.sys.Fs.read_text("stock.csv")?
+        let demand = std.sys.Fs.read_text("demand.csv")?
+        std.sys.Stdio.write_out(solve(bom, stock, demand)?)?
+        0
+    } catch {
+        std.sys.IoError { .. } => 1,
+        std.Malformed { .. } => 2,
+        std.Overflow {} => 2,
+    }
+}

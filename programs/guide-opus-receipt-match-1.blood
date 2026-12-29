@@ -1,0 +1,126 @@
+namespace app
+
+/// One purchase order line and the quantity still unused.
+pub struct OrderLine {
+    po: str
+    line: i64
+    left: i64
+}
+
+/// How many invoices got a status, and the sum of their amounts.
+pub struct Tally {
+    count: u64 = 0
+    cents: i64 = 0
+}
+
+priv fn Tally.add(mut t: Tally, cents: i64) {
+    t.count += 1
+    t.cents += cents
+}
+
+priv fn Tally.show(t: Tally) -> str {
+    let sign = if t.cents < 0 { "-" } else { "" }
+    let abs = if t.cents < 0 { 0 - t.cents } else { t.cents }
+    let frac = abs % 100
+    let pad = if frac < 10 { "0" } else { "" }
+    "${t.count} $sign${abs / 100}.$pad$frac"
+}
+
+priv fn number(s: str) -> i64 fails { std.Malformed, std.Overflow } {
+    std.num.parse_i64(s.trim())?
+}
+
+/// Stock per order line, summed over all receipt rows.
+priv fn read_receipts(text: str, mut index: Map<str, u64>) -> Vec<OrderLine> fails { std.Malformed, std.Overflow, std.NotFound } {
+    let stock: Vec<OrderLine> = []
+    let rows = text.lines()
+    for i in 1..rows.len() {
+        if rows[i].trim().is_empty() { continue }
+        let f = rows[i].split(",")
+        let line = number(f.get(1)?)?
+        let qty = number(f.get(2)?)?
+        let key = "${f[0]},$line"
+        if index.lookup(key) is .Some(at) {
+            stock[at].left += qty
+        } else {
+            index.insert(key, stock.len())
+            stock.push(OrderLine { po: f[0].clone(), line, left: qty })
+        }
+    }
+    stock
+}
+
+pub fn report(receipts: str, invoices: str) -> str fails { std.Malformed, std.Overflow, std.NotFound } {
+    let index: Map<str, u64> = Map.new()
+    let stock = read_receipts(receipts, mut index)?
+    let out = ""
+    let matched = Tally {}
+    let short = Tally {}
+    let missing = Tally {}
+    let rows = invoices.lines()
+    for i in 1..rows.len() {
+        if rows[i].trim().is_empty() { continue }
+        let f = rows[i].split(",")
+        let line = number(f.get(2)?)?
+        let qty = number(f.get(3)?)?
+        let cents = number(f.get(4)?)?
+        let key = "${f[1]},$line"
+        let slot = index.lookup(key)
+        let left: i64 = if slot is .Some(at) { stock[at].left } else { 0 }
+        out.push(f[0])
+        if left <= 0 {
+            missing.add(cents)
+            out.push(": no receipt\n")
+        } else if left >= qty {
+            matched.add(cents)
+            out.push(": matched\n")
+        } else {
+            short.add(cents)
+            out.push(": short ${qty - left}\n")
+        }
+        if left > 0 && slot is .Some(at) {
+            stock[at].left = if left >= qty { left - qty } else { 0 }
+        }
+    }
+    out.push("matched ${matched.show()}\n")
+    out.push("short ${short.show()}\n")
+    out.push("no receipt ${missing.show()}\n")
+    stock.sort_by { a, b =>
+        match a.po.cmp(b.po) {
+            .Equal => a.line.cmp(b.line),
+            o => o,
+        }
+    }
+    for s in stock {
+        if s.left > 0 {
+            out.push("left ${s.po} ${s.line} ${s.left}\n")
+        }
+    }
+    out
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    try {
+        let receipts = std.sys.Fs.read_text("receipts.csv")?
+        let invoices = std.sys.Fs.read_text("invoices.csv")?
+        std.sys.Stdio.write_out(report(receipts, invoices)?)?
+        0
+    } catch {
+        std.sys.IoError { path: p, .. } => {
+            std.sys.Stdio.eprintln("I/O error: $p")
+            1
+        },
+        std.Malformed { .. } => {
+            std.sys.Stdio.eprintln("malformed input")
+            2
+        },
+        std.Overflow {} => {
+            std.sys.Stdio.eprintln("number too large")
+            2
+        },
+        std.NotFound {} => {
+            std.sys.Stdio.eprintln("missing field")
+            2
+        },
+    }
+}

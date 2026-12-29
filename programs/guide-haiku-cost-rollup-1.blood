@@ -1,0 +1,273 @@
+namespace app
+
+/// Return the id of `name`, adding it to `names` the first time it is seen.
+fn intern(mut ids: Map<str, u64>, mut names: Vec<str>, name: str) -> u64 {
+    if ids.lookup(name) is .Some(found) {
+        return found
+    }
+    let fresh = names.len()
+    names.push(name.clone())
+    ids.insert(name.clone(), fresh)
+    fresh
+}
+
+/// Read a non-negative whole number, ignoring any other characters.
+fn parse_int(s: str) -> i64 {
+    let v: i64 = 0
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c >= '0' && c <= '9' {
+            v = v * 10 + (c - '0').to_i64()
+        }
+    }
+    v
+}
+
+/// Read a decimal money amount such as "12.50" or "-0.07" as a number of cents.
+fn parse_cents(s: str) -> i64 {
+    let neg = false
+    let dot = false
+    let whole: i64 = 0
+    let frac: i64 = 0
+    let frac_digits: u64 = 0
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c == '-' {
+            neg = true
+        } else if c == '.' {
+            dot = true
+        } else if c >= '0' && c <= '9' {
+            let d = (c - '0').to_i64()
+            if dot {
+                if frac_digits < 2 {
+                    frac = frac * 10 + d
+                    frac_digits += 1
+                }
+            } else {
+                whole = whole * 10 + d
+            }
+        }
+    }
+    if frac_digits == 1 {
+        frac = frac * 10
+    }
+    let cents = whole * 100 + frac
+    if neg { 0 - cents } else { cents }
+}
+
+/// Format cents as "[-]whole.frac" with exactly two decimal places.
+fn money(cents: i64) -> str {
+    let neg = cents < 0
+    let a = if neg { 0 - cents } else { cents }
+    let whole = a / 100
+    let frac = a % 100
+    let out = ""
+    if neg {
+        out.push("-")
+    }
+    out.push("${whole}")
+    if frac < 10 {
+        out.push(".0${frac}")
+    } else {
+        out.push(".${frac}")
+    }
+    out
+}
+
+/// Group row indices by key. Returns (start, rows): the rows with key k are
+/// rows[start[k] .. start[k + 1]], in input order.
+fn group_rows(keys: Vec<u64>, n: u64) -> (Vec<u64>, Vec<u64>) {
+    let start: Vec<u64> = Vec.filled(n + 1, 0)
+    for r in 0..keys.len() {
+        let k = keys[r]
+        start[k + 1] += 1
+    }
+    for i in 0..n {
+        let before = start[i]
+        start[i + 1] += before
+    }
+    let fill: Vec<u64> = Vec.filled(n, 0)
+    for i in 0..n {
+        fill[i] = start[i]
+    }
+    let rows: Vec<u64> = Vec.filled(keys.len(), 0)
+    for r in 0..keys.len() {
+        let k = keys[r]
+        rows[fill[k]] = r
+        fill[k] += 1
+    }
+    (start, rows)
+}
+
+pub fn main() fails { std.sys.IoError, std.Malformed } {
+    provide { std.sys.Host } {
+        let bom = std.sys.Fs.read_text("bom.csv")?
+        let costs = std.sys.Fs.read_text("costs.csv")?
+
+        // Edge rows of the parts tree, and the ids of every part named in it.
+        let ids: Map<str, u64> = Map.new()
+        let names: Vec<str> = []
+        let rp: Vec<u64> = []
+        let rc: Vec<u64> = []
+        let rq: Vec<i64> = []
+        let header = true
+        for line in bom.lines() {
+            let l = line.trim()
+            if !l.is_empty() {
+                if header {
+                    header = false
+                } else {
+                    let f = l.split(",")
+                    let p = intern(mut ids, mut names, f[0])
+                    let c = intern(mut ids, mut names, f[1])
+                    rp.push(p)
+                    rc.push(c)
+                    rq.push(parse_int(f[2]))
+                }
+            }
+        }
+
+        let n = names.len()
+        // Children of each part (by parent) and parents of each part (by child).
+        let (pstart, crow) = group_rows(rp, n)
+        let (cstart, prow) = group_rows(rc, n)
+
+        // A part is made when it is a parent at least once.
+        let made: Vec<bool> = Vec.filled(n, false)
+        for i in 0..n {
+            made[i] = pstart[i + 1] > pstart[i]
+        }
+
+        // Costs of purchased parts only; a made part's row is ignored.
+        let known: Vec<bool> = Vec.filled(n, false)
+        let val: Vec<i64> = Vec.filled(n, 0)
+        let header2 = true
+        for line in costs.lines() {
+            let l = line.trim()
+            if !l.is_empty() {
+                if header2 {
+                    header2 = false
+                } else {
+                    let f = l.split(",")
+                    if ids.lookup(f[0]) is .Some(id) {
+                        if !made[id] {
+                            known[id] = true
+                            val[id] = parse_cents(f[1])
+                        }
+                    }
+                }
+            }
+        }
+
+        // Peel parts whose children are all peeled. A part that is never peeled
+        // reaches a cycle. Each peeled part appears in `order` after all its children.
+        let outd: Vec<u64> = Vec.filled(n, 0)
+        for i in 0..n {
+            outd[i] = pstart[i + 1] - pstart[i]
+        }
+        let removed: Vec<bool> = Vec.filled(n, false)
+        let order: Vec<u64> = []
+        for i in 0..n {
+            if outd[i] == 0 {
+                removed[i] = true
+                order.push(i)
+            }
+        }
+        let head: u64 = 0
+        while head < order.len() {
+            let x = order[head]
+            head += 1
+            for k in cstart[x]..cstart[x + 1] {
+                let p = rp[prow[k]]
+                outd[p] -= 1
+                if outd[p] == 0 {
+                    removed[p] = true
+                    order.push(p)
+                }
+            }
+        }
+
+        // Each purchased part with no cost gets a bit. A made part gets a bitset of the
+        // missing parts in its tree, so the distinct count is the number of set bits.
+        let missing_count: u64 = 0
+        let miss: Vec<u64> = Vec.filled(n, 0)
+        for i in 0..n {
+            if !made[i] && !known[i] {
+                miss[i] = missing_count
+                missing_count += 1
+            }
+        }
+        let words = (missing_count + 63) / 64
+        let slot: Vec<u64> = Vec.filled(n, 0)
+        let made_count: u64 = 0
+        for i in 0..n {
+            if made[i] {
+                slot[i] = made_count
+                made_count += 1
+            }
+        }
+        let bits: Vec<u64> = Vec.filled(made_count * words, 0)
+        let one: u64 = 1
+        for idx in 0..order.len() {
+            let x = order[idx]
+            if made[x] {
+                let base = slot[x] * words
+                for k in pstart[x]..pstart[x + 1] {
+                    let c = rc[crow[k]]
+                    if made[c] {
+                        let cb = slot[c] * words
+                        for w in 0..words {
+                            bits[base + w] = bits[base + w] | bits[cb + w]
+                        }
+                    } else if !known[c] {
+                        let j = miss[c]
+                        bits[base + j / 64] = bits[base + j / 64] | (one << (j % 64))
+                    }
+                }
+                let nonzero = false
+                for w in 0..words {
+                    if bits[base + w] != 0 {
+                        nonzero = true
+                    }
+                }
+                if !nonzero {
+                    let total: i64 = 0
+                    for k in pstart[x]..pstart[x + 1] {
+                        let r = crow[k]
+                        total += rq[r] * val[rc[r]]
+                    }
+                    val[x] = total
+                }
+            }
+        }
+
+        // Output made parts in ascending name order.
+        let made_ids: Vec<u64> = []
+        for i in 0..n {
+            if made[i] {
+                made_ids.push(i)
+            }
+        }
+        made_ids.sort_by { a, b => names[a].cmp(names[b]) }
+
+        let out = ""
+        for j in 0..made_ids.len() {
+            let x = made_ids[j]
+            if !removed[x] {
+                out.push("${names[x]} loop\n")
+            } else {
+                let count: u64 = 0
+                let base = slot[x] * words
+                for w in 0..words {
+                    count += std.u64.popcount(bits[base + w])
+                }
+                if count > 0 {
+                    out.push("${names[x]} incomplete ${count}\n")
+                } else {
+                    out.push("${names[x]} ${money(val[x])}\n")
+                }
+            }
+        }
+        std.sys.Stdio.write_out(out)?
+    }
+}

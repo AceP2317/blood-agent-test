@@ -1,0 +1,159 @@
+namespace app
+
+/// Every part name seen, with a dense id for each.
+struct Parts {
+    ids: Map<str, u64>
+    names: Vec<str>
+}
+
+/// The id of `name`, giving it the next free one when it is new.
+priv fn intern(mut p: Parts, name: str) -> u64 {
+    if p.ids.lookup(name) is .Some(id) { return id }
+    let id = p.names.len()
+    p.ids.insert(name.clone(), id)
+    p.names.push(name.clone())
+    id
+}
+
+/// Appends `cents` with exactly two decimal places.
+priv fn push_cents(mut out: str, cents: i64) {
+    let size = cents.unsigned_abs()
+    if cents < 0 { out.push("-") }
+    out.push("${size / 100}.")
+    let rest = size % 100
+    if rest < 10 { out.push("0") }
+    out.push("$rest")
+}
+
+/// The report for the two files' text.
+priv fn report(bom: str, costs: str) -> str fails { std.Malformed, std.Overflow } {
+    let parts = Parts { ids: Map.new(), names: [] }
+    let edge_parent: Vec<u64> = []
+    let edge_child: Vec<u64> = []
+    let edge_qty: Vec<i64> = []
+    let first = true
+    for line in bom.lines() {
+        if first {
+            first = false
+            continue
+        }
+        if line.trim().is_empty() { continue }
+        let f = line.split(",")
+        edge_parent.push(intern(mut parts, f[0]))
+        edge_child.push(intern(mut parts, f[1]))
+        edge_qty.push(std.num.parse_i64(f[2].trim())?)
+    }
+    let n = parts.names.len()
+    let edges = edge_parent.len()
+
+    // Cost in cents. Sums wrap: a final cost that fits comes out right whatever its partial sums do.
+    let cost: Vec<i64> = Vec.filled(n, 0)
+    let known: Vec<bool> = Vec.filled(n, false)
+    first = true
+    for line in costs.lines() {
+        if first {
+            first = false
+            continue
+        }
+        if line.trim().is_empty() { continue }
+        let f = line.split(",")
+        if parts.ids.lookup(f[0]) is .Some(id) {
+            cost[id] = std.num.parse_i64(f[1].trim().replace(".", ""))?
+            known[id] = true
+        }
+    }
+
+    // Edges still to be added into each part, and the edges above each part as a linked list.
+    let none = edges
+    let pending: Vec<u64> = Vec.filled(n, 0)
+    let above: Vec<u64> = Vec.filled(n, none)
+    let next: Vec<u64> = Vec.filled(edges, none)
+    for e in 0..edges {
+        pending[edge_parent[e]] += 1
+        let c = edge_child[e]
+        next[e] = above[c]
+        above[c] = e
+    }
+
+    // Purchased parts start the queue; those with no cost get a bit number each.
+    let queue: Vec<u64> = []
+    let made: Vec<u64> = []
+    let missing: Vec<u64> = []
+    for i in 0..n {
+        if pending[i] > 0 {
+            made.push(i)
+            cost[i] = 0
+        } else {
+            queue.push(i)
+            if !known[i] { missing.push(i) }
+        }
+    }
+    let words = (missing.len() + 63) / 64
+    let bits: Vec<u64> = Vec.filled(n * words, 0)
+    for b in 0..missing.len() {
+        let one: u64 = 1
+        bits[missing[b] * words + b / 64] = one << (b % 64)
+    }
+
+    // Children before parents. A part that reaches a loop never leaves `pending`.
+    let at: u64 = 0
+    while at < queue.len() {
+        let c = queue[at]
+        at += 1
+        let e = above[c]
+        while e != none {
+            let p = edge_parent[e]
+            cost[p] = cost[p].wrapping_add(edge_qty[e].wrapping_mul(cost[c]))
+            for w in 0..words {
+                bits[p * words + w] |= bits[c * words + w]
+            }
+            pending[p] -= 1
+            if pending[p] == 0 { queue.push(p) }
+            e = next[e]
+        }
+    }
+
+    made.sort_by { a, b => parts.names[a].cmp(parts.names[b]) }
+    let out = ""
+    for i in made {
+        out.push(parts.names[i])
+        if pending[i] > 0 {
+            out.push(" loop\n")
+            continue
+        }
+        let count: u64 = 0
+        for w in 0..words {
+            count += bits[i * words + w].popcount()
+        }
+        if count > 0 {
+            out.push(" incomplete $count\n")
+        } else {
+            out.push(" ")
+            push_cents(mut out, cost[i])
+            out.push("\n")
+        }
+    }
+    out
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    try {
+        let bom = std.sys.Fs.read_text("bom.csv")?
+        let costs = std.sys.Fs.read_text("costs.csv")?
+        std.sys.Stdio.write_out(report(bom, costs)?)?
+        0
+    } catch {
+        std.sys.IoError { path, .. } => {
+            std.sys.Stdio.eprintln("I/O error: $path")
+            1
+        },
+        std.Malformed { .. } => {
+            std.sys.Stdio.eprintln("malformed input")
+            1
+        },
+        std.Overflow {} => {
+            std.sys.Stdio.eprintln("number out of range")
+            1
+        },
+    }
+}

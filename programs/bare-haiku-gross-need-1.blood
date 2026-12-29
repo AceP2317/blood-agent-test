@@ -1,0 +1,176 @@
+namespace app
+
+fn main() needs { std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let ids: Map<str, u64> = Map.new()
+    let names: Vec<str> = Vec.new()
+    let ep: Vec<u64> = Vec.new()
+    let ec: Vec<u64> = Vec.new()
+    let eq: Vec<i64> = Vec.new()
+    let dp: Vec<u64> = Vec.new()
+    let dq: Vec<i64> = Vec.new()
+
+    let bom = std.sys.Fs.read_text("bom.csv")?
+    let first = true
+    for raw in bom.lines() {
+        if first {
+            first = false
+        } else {
+            let f = raw.trim().split(",")
+            if f.len() >= 3 {
+                let p = f[0].trim()
+                let c = f[1].trim()
+                if !ids.contains_str(p) {
+                    ids.insert(p.clone(), names.len())
+                    names.push(p.clone())
+                }
+                if !ids.contains_str(c) {
+                    ids.insert(c.clone(), names.len())
+                    names.push(c.clone())
+                }
+                let pid = ids.get(p) ?? 0
+                let cid = ids.get(c) ?? 0
+                let q = (f[2].trim().parse_i64()) ?? 0
+                ep.push(pid)
+                ec.push(cid)
+                eq.push(q)
+            }
+        }
+    }
+
+    let demand = std.sys.Fs.read_text("demand.csv")?
+    let first2 = true
+    for raw in demand.lines() {
+        if first2 {
+            first2 = false
+        } else {
+            let f = raw.trim().split(",")
+            if f.len() >= 2 {
+                let p = f[0].trim()
+                if !ids.contains_str(p) {
+                    ids.insert(p.clone(), names.len())
+                    names.push(p.clone())
+                }
+                let pid = ids.get(p) ?? 0
+                let q = (f[1].trim().parse_i64()) ?? 0
+                dp.push(pid)
+                dq.push(q)
+            }
+        }
+    }
+
+    let n: u64 = names.len()
+    let m: u64 = ep.len()
+
+    let cnt: Vec<i64> = Vec.new()
+    let lvl: Vec<i64> = Vec.new()
+    let isp: Vec<i64> = Vec.new()
+    let outdeg: Vec<u64> = Vec.new()
+    let indeg: Vec<u64> = Vec.new()
+    let i: u64 = 0
+    while i < n {
+        cnt.push(0)
+        lvl.push(-1)
+        isp.push(0)
+        outdeg.push(0)
+        indeg.push(0)
+        i = i + 1
+    }
+
+    let e: u64 = 0
+    while e < m {
+        let p = ep[e]
+        let c = ec[e]
+        isp[p] = 1
+        outdeg[p] = outdeg[p] + 1
+        indeg[c] = indeg[c] + 1
+        e = e + 1
+    }
+
+    let kk: u64 = dp.len()
+    let j: u64 = 0
+    while j < kk {
+        let d = dp[j]
+        cnt[d] = cnt[d] + dq[j]
+        lvl[d] = 0
+        j = j + 1
+    }
+
+    // CSR adjacency: edges out of v are at positions start[v] .. start[v+1]
+    let start: Vec<u64> = Vec.new()
+    let fillpos: Vec<u64> = Vec.new()
+    let acc: u64 = 0
+    let v: u64 = 0
+    while v < n {
+        start.push(acc)
+        fillpos.push(acc)
+        acc = acc + outdeg[v]
+        v = v + 1
+    }
+    start.push(acc)
+
+    let adjc: Vec<u64> = Vec.new()
+    let adjq: Vec<i64> = Vec.new()
+    let z: u64 = 0
+    while z < m {
+        adjc.push(0)
+        adjq.push(0)
+        z = z + 1
+    }
+    e = 0
+    while e < m {
+        let p = ep[e]
+        let pos = fillpos[p]
+        adjc[pos] = ec[e]
+        adjq[pos] = eq[e]
+        fillpos[p] = pos + 1
+        e = e + 1
+    }
+
+    // Kahn topological order, so every parent is finished before its children
+    let queue: Vec<u64> = Vec.new()
+    v = 0
+    while v < n {
+        if indeg[v] == 0 {
+            queue.push(v)
+        }
+        v = v + 1
+    }
+    let head: u64 = 0
+    while head < queue.len() {
+        let u = queue[head]
+        head = head + 1
+        let s0 = start[u]
+        let s1 = start[u + 1]
+        let t = s0
+        while t < s1 {
+            let c = adjc[t]
+            let q = adjq[t]
+            cnt[c] = cnt[c] + cnt[u] * q
+            if lvl[u] >= 0 {
+                if lvl[u] + 1 > lvl[c] {
+                    lvl[c] = lvl[u] + 1
+                }
+            }
+            indeg[c] = indeg[c] - 1
+            if indeg[c] == 0 {
+                queue.push(c)
+            }
+            t = t + 1
+        }
+    }
+
+    // Purchased parts the demand reaches, in ascending order of name
+    let outn: Vec<str> = Vec.new()
+    v = 0
+    while v < n {
+        if isp[v] == 0 && lvl[v] >= 0 {
+            outn.push(names[v].clone())
+        }
+        v = v + 1
+    }
+    outn.sort()
+    for name in outn {
+        let id = ids.get(name) ?? 0
+        std.sys.Stdio.write_out("$name,${cnt[id]},${lvl[id]}\n")?
+    }
+}

@@ -1,0 +1,88 @@
+namespace app
+
+struct Row {
+    part: str,
+    bin: str,
+    book: i64,
+    counted: i64,
+    cost: i64,
+    in_book: bool,
+    seen: bool,
+}
+
+fn money(v: i64) -> str {
+    let a = if v < 0 { 0 - v } else { v }
+    let sign = if v < 0 { "-" } else { "" }
+    let c = a % 100
+    let pad = if c < 10 { "0" } else { "" }
+    "${sign}${a / 100}.${pad}${c}"
+}
+
+fn size(r: Row) -> i64 {
+    let v = (r.counted - r.book) * r.cost
+    if v < 0 { 0 - v } else { v }
+}
+
+fn compare(a: Row, b: Row) -> Ordering {
+    if a.in_book != b.in_book {
+        return if a.in_book { Ordering.Less } else { Ordering.Greater }
+    }
+    if size(a) != size(b) {
+        return size(b).cmp(size(a))
+    }
+    if a.part != b.part {
+        return a.part.cmp(b.part)
+    }
+    a.bin.cmp(b.bin)
+}
+
+fn main() needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    let rows: Vec<Row> = []
+    let index: Map<str, u64> = Map.new()
+    let first = true
+    for line in std.sys.Fs.read_text("book.csv")?.split("\n") {
+        let f = line.split(",")
+        if !first && f.len() == 4 {
+            index.insert("${f[0]},${f[1]}", rows.len())
+            rows.push(Row { part: f[0].clone(), bin: f[1].clone(), book: f[2].trim().parse_i64()?, counted: 0, cost: f[3].trim().parse_i64()?, in_book: true, seen: false })
+        }
+        first = false
+    }
+    first = true
+    for line in std.sys.Fs.read_text("count.csv")?.split("\n") {
+        let f = line.split(",")
+        if !first && f.len() == 3 {
+            let key = "${f[0]},${f[1]}"
+            let q = f[2].trim().parse_i64()?
+            let i = index.get(key) ?? rows.len()
+            if i < rows.len() {
+                rows[i].counted = rows[i].counted + q
+                rows[i].seen = true
+            } else {
+                index.insert(key, i)
+                rows.push(Row { part: f[0].clone(), bin: f[1].clone(), book: 0, counted: q, cost: 0, in_book: false, seen: true })
+            }
+        }
+        first = false
+    }
+    let out: Vec<Row> = []
+    let net: i64 = 0
+    let uncounted: i64 = 0
+    for r in rows {
+        if !r.seen {
+            uncounted = uncounted + 1
+        } else if r.counted != r.book {
+            net = net + (r.counted - r.book) * r.cost
+            out.push(r.clone())
+        }
+    }
+    out.sort_by(|a, b| compare(a, b))
+    let text: Vec<str> = []
+    for r in out {
+        let d = r.counted - r.book
+        let v = if r.in_book { money(d * r.cost) } else { "?" }
+        text.push("${r.part},${r.bin},${r.book},${r.counted},${d},${v}\n")
+    }
+    text.push("net ${money(net)}\nuncounted ${uncounted}\n")
+    std.sys.Stdio.write_out(std.text.join(text, ""))?
+}

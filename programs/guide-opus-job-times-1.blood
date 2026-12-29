@@ -1,0 +1,103 @@
+namespace app
+
+/// The totals for one job name.
+pub struct Job {
+    name: str
+    finished: u64 = 0
+    failed: u64 = 0
+    longest: u64 = 0
+    unfinished: u64 = 0
+}
+
+/// A run that is going: the job's index and its start in seconds.
+@derive(Copy)
+pub struct Run {
+    job: u64
+    start: u64
+}
+
+/// The decimal number in `s[from..to]`, which holds only digits.
+priv fn digits(s: str, from: u64, to: u64) -> u64 {
+    let n: u64 = 0
+    for i in from..to {
+        let c: u8 = s.byte(i)
+        if c >= '0' && c <= '9' {
+            n = n * 10 + (c - '0').to_u64()
+        }
+    }
+    n
+}
+
+/// Seconds since a fixed day for a line that starts `YYYY-MM-DD HH:MM:SS`.
+priv fn seconds(line: str) -> u64 {
+    let year = digits(line, 0, 4)
+    let month = digits(line, 5, 7)
+    let day = digits(line, 8, 10)
+    // Count years from March, so that a leap day is the last day of its year.
+    let y: u64 = if month > 2 { year } else { year - 1 }
+    let m: u64 = if month > 2 { month - 3 } else { month + 9 }
+    let days = y * 365 + y / 4 - y / 100 + y / 400 + (153 * m + 2) / 5 + day
+    days * 86400 + digits(line, 11, 13) * 3600 + digits(line, 14, 16) * 60 + digits(line, 17, 19)
+}
+
+/// The whole report for the text of a log.
+pub fn report(text: str) -> str {
+    let jobs: Vec<Job> = []
+    let index: Map<str, u64> = Map.new()
+    let going: Map<str, Run> = Map.new()
+    let stray: u64 = 0
+    for line in text.lines() {
+        if line.len() <= 20 || !line.is_char_boundary(20) {
+            continue
+        }
+        let rest = line[20..line.len()].clone()
+        let words = rest.split(" ")
+        if words.len() >= 3 && words[0] == "START" && words[2].starts_with("id=") {
+            let id = words[2].clone()
+            let job: u64 = index.lookup(words[1]) ?? jobs.len()
+            if job == jobs.len() {
+                index.insert(words[1].clone(), job)
+                jobs.push(Job { name: words[1].clone() })
+            }
+            if going.lookup(id) is .Some(old) {
+                jobs[old.job].unfinished += 1
+            }
+            going.insert(id, Run { job, start: seconds(line) })
+        } else if words.len() >= 2 && words[0] == "END" && words[1].starts_with("id=") {
+            if going.remove(words[1]) is .Some(run) {
+                let length = seconds(line) - run.start
+                jobs[run.job].finished += 1
+                if words.len() >= 3 && words[2] == "status=fail" {
+                    jobs[run.job].failed += 1
+                }
+                if length > jobs[run.job].longest {
+                    jobs[run.job].longest = length
+                }
+            } else {
+                stray += 1
+            }
+        }
+    }
+    going.for_each { _, run => jobs[run.job].unfinished += 1 }
+    jobs.sort_by { a, b => a.name.cmp(b.name) }
+    let out = ""
+    for j in jobs {
+        let longest = if j.finished == 0 { "-" } else { "${j.longest}" }
+        out.push("${j.name} finished=${j.finished} failed=${j.failed} longest=$longest unfinished=${j.unfinished}\n")
+    }
+    out.push("stray ends: $stray\n")
+    out
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    try {
+        let data = std.sys.Fs.read("jobs.log")?
+        std.sys.Stdio.write_out(report(std.text.from_utf8_lossy(data)))?
+        0
+    } catch {
+        std.sys.IoError { path, .. } => {
+            std.sys.Stdio.eprintln("I/O error: $path")
+            1
+        },
+    }
+}

@@ -1,0 +1,103 @@
+namespace app
+
+struct Item {
+    po: str
+    line: i64
+    qty: i64
+}
+
+fn money(c: i64) -> str {
+    let d = c / 100
+    let r = c % 100
+    if r < 10 {
+        "$d.0$r"
+    } else {
+        "$d.$r"
+    }
+}
+
+fn solve(rtext: str, itext: str) needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    // remaining quantity per "po,line": starts as the sum of receipts
+    let left: Map<str, i64> = Map.new()
+    let skip = true
+    for row in rtext.split("\n") {
+        if skip {
+            skip = false
+        } else {
+            let f = row.trim().split(",")
+            if f.len() >= 3 {
+                let key = "${f[0].trim()},${f[1].trim()}"
+                let q = f[2].trim().parse_i64()?
+                let cur = left.get(key.clone()) ?? 0
+                left.insert(key, cur + q)
+            }
+        }
+    }
+
+    let m_n: i64 = 0
+    let m_a: i64 = 0
+    let s_n: i64 = 0
+    let s_a: i64 = 0
+    let z_n: i64 = 0
+    let z_a: i64 = 0
+
+    skip = true
+    for row in itext.split("\n") {
+        if skip {
+            skip = false
+        } else {
+            let f = row.trim().split(",")
+            if f.len() >= 5 {
+                let inv = f[0].trim()
+                let key = "${f[1].trim()},${f[2].trim()}"
+                let qty = f[3].trim().parse_i64()?
+                let amt = f[4].trim().parse_i64()?
+                let have = left.get(key.clone()) ?? 0
+                if have <= 0 {
+                    std.sys.Stdio.write_out("$inv: no receipt\n")?
+                    z_n = z_n + 1
+                    z_a = z_a + amt
+                } else if have >= qty {
+                    left.insert(key, have - qty)
+                    std.sys.Stdio.write_out("$inv: matched\n")?
+                    m_n = m_n + 1
+                    m_a = m_a + amt
+                } else {
+                    left.insert(key, 0)
+                    std.sys.Stdio.write_out("$inv: short ${qty - have}\n")?
+                    s_n = s_n + 1
+                    s_a = s_a + amt
+                }
+            }
+        }
+    }
+
+    std.sys.Stdio.write_out("matched $m_n ${money(m_a)}\n")?
+    std.sys.Stdio.write_out("short $s_n ${money(s_a)}\n")?
+    std.sys.Stdio.write_out("no receipt $z_n ${money(z_a)}\n")?
+
+    let items: Vec<Item> = Vec.new()
+    for (k, v) in left.entries() {
+        if v > 0 {
+            let p = k.split(",")
+            items.push(Item { po: p[0].clone(), line: p[1].parse_i64()?, qty: v })
+        }
+    }
+    items.sort_by(|a, b| {
+        let c = a.po.cmp(b.po)
+        if c == std.Ordering.Equal {
+            a.line.cmp(b.line)
+        } else {
+            c
+        }
+    })
+    for it in items {
+        std.sys.Stdio.write_out("left ${it.po} ${it.line} ${it.qty}\n")?
+    }
+}
+
+fn main() needs { std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    let rtext = std.sys.Fs.read_text("receipts.csv")?
+    let itext = std.sys.Fs.read_text("invoices.csv")?
+    solve(rtext, itext)?
+}

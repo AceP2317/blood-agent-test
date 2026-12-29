@@ -1,0 +1,105 @@
+namespace app
+
+/// One `parent contains qty of child` row, by part number.
+priv struct Edge { child: u64, qty: i64 }
+
+/// The parts tree, with parts numbered in order of first sight.
+priv struct Plan {
+    ids: Map<str, u64>
+    names: Vec<str>
+    edges: Vec<Vec<Edge>>
+    /// How many rows name the part as a child.
+    parents: Vec<u64>
+    need: Vec<i64>
+    /// 1 + the greatest depth below a demanded part, or 0 when not reached.
+    depth: Vec<u64>
+}
+
+priv fn part_id(mut p: Plan, name: str) -> u64 {
+    if p.ids.get_view(name) is .Some(found) {
+        return found
+    }
+    let id = p.names.len()
+    p.ids.insert(name.clone(), id)
+    p.names.push(name.clone())
+    p.edges.push([])
+    p.parents.push(0)
+    p.need.push(0)
+    p.depth.push(0)
+    id
+}
+
+pub fn solve(bom: str, demand: str) -> str fails { std.Malformed, std.Overflow, std.NotFound } {
+    let p = Plan { ids: Map.new(), names: [], edges: [], parents: [], need: [], depth: [] }
+
+    let rows = bom.lines()
+    for i in 1..rows.len() {
+        let row = rows[i].trim()
+        if !row.is_empty() {
+            let f = row.split(",")
+            let parent = part_id(mut p, f.get(0)?)
+            let child = part_id(mut p, f.get(1)?)
+            let qty = std.num.parse_i64(f.get(2)?.trim())?
+            p.edges[parent].push(Edge { child, qty })
+            p.parents[child] += 1
+        }
+    }
+
+    let asks = demand.lines()
+    for i in 1..asks.len() {
+        let row = asks[i].trim()
+        if !row.is_empty() {
+            let f = row.split(",")
+            let part = part_id(mut p, f.get(0)?)
+            let qty = std.num.parse_i64(f.get(1)?.trim())?
+            p.need[part] = p.need[part].wrapping_add(qty)
+            p.depth[part] = 1
+        }
+    }
+
+    // Visit each part only after every part that contains it.
+    let n = p.names.len()
+    let order: Vec<u64> = []
+    for i in 0..n {
+        if p.parents[i] == 0 {
+            order.push(i)
+        }
+    }
+    let at: u64 = 0
+    let bought: Vec<u64> = []
+    while at < order.len() {
+        let part = order[at]
+        at += 1
+        let need = p.need[part]
+        let depth = p.depth[part]
+        let count = p.edges[part].len()
+        if count == 0 && depth > 0 {
+            bought.push(part)
+        }
+        for k in 0..count {
+            let child = p.edges[part][k].child
+            let qty = p.edges[part][k].qty
+            if depth > 0 {
+                p.need[child] = p.need[child].wrapping_add(need.wrapping_mul(qty))
+                p.depth[child] = std.num.max(p.depth[child], depth + 1)
+            }
+            p.parents[child] -= 1
+            if p.parents[child] == 0 {
+                order.push(child)
+            }
+        }
+    }
+
+    bought.sort_by { a, b => p.names[a].cmp(p.names[b]) }
+    let out = ""
+    for part in bought {
+        out.push("${p.names[part]},${p.need[part]},${p.depth[part] - 1}\n")
+    }
+    out
+}
+
+pub fn main() needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.Overflow, std.NotFound } {
+    let bom = std.sys.Fs.read_text("bom.csv")?
+    let demand = std.sys.Fs.read_text("demand.csv")?
+    std.sys.Stdio.write_out(solve(bom, demand)?)?
+}

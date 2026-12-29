@@ -1,0 +1,118 @@
+namespace app
+
+/// One ERROR entry: its service, its time in seconds, and its timestamp text as logged.
+priv struct Hit { svc: str, at: i64, text: str }
+
+/// The worst burst found for one service.
+priv struct Burst { svc: str, count: u64, start: str }
+
+/// Days from 1970-01-01 to the given civil date (proleptic Gregorian calendar).
+priv fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let yy: i64 = if m <= 2 { y - 1 } else { y }
+    let era: i64 = yy / 400
+    let yoe: i64 = yy - era * 400
+    let mp: i64 = if m > 2 { m - 3 } else { m + 9 }
+    let doy: i64 = (153 * mp + 2) / 5 + d - 1
+    let doe: i64 = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    era * 146097 + doe - 719468
+}
+
+/// The decimal number written in s[from..to].
+priv fn digits(s: str, from: u64, to: u64) -> i64 {
+    let v: i64 = 0
+    for i in from..to {
+        v = v * 10 + (s.byte(i).to_i64() - 48)
+    }
+    v
+}
+
+/// Seconds since 1970 for a stamp written YYYY-MM-DDTHH:MM:SS.
+priv fn seconds_of(s: str) -> i64 {
+    let days: i64 = days_from_civil(digits(s, 0, 4), digits(s, 5, 7), digits(s, 8, 10))
+    days * 86400 + digits(s, 11, 13) * 3600 + digits(s, 14, 16) * 60 + digits(s, 17, 19)
+}
+
+/// The non-empty space-separated fields of a line.
+priv fn fields(line: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for p in line.split(" ") {
+        if !p.is_empty() {
+            out.push(p.clone())
+        }
+    }
+    out
+}
+
+/// Every ERROR entry in the log text.
+priv fn hits(text: str) -> Vec<Hit> {
+    let out: Vec<Hit> = []
+    for line in text.lines() {
+        let f = fields(line.trim())
+        if f.len() >= 3 && f[1] == "ERROR" {
+            out.push(Hit { svc: f[2].clone(), at: seconds_of(f[0]), text: f[0].clone() })
+        }
+    }
+    out
+}
+
+/// The report: one line per service whose best burst holds 3 or more entries.
+pub fn bursts(text: str) -> str {
+    let recs = hits(text)
+    recs.sort_by { a, b =>
+        match a.svc.cmp(b.svc) {
+            .Equal => a.at.cmp(b.at),
+            o => o,
+        }
+    }
+    let found: Vec<Burst> = []
+    let n: u64 = recs.len()
+    let g: u64 = 0
+    while g < n {
+        // The entries of one service are the contiguous run recs[g..ge].
+        let ge: u64 = g
+        while ge < n && recs[ge].svc == recs[g].svc {
+            ge += 1
+        }
+        // Two-pointer sweep: window i..j holds entries less than 60 seconds after recs[i].
+        let best: u64 = 0
+        let best_i: u64 = g
+        let j: u64 = g
+        for i in g..ge {
+            if j < i {
+                j = i
+            }
+            while j < ge && recs[j].at - recs[i].at < 60 {
+                j += 1
+            }
+            if j - i > best {
+                best = j - i
+                best_i = i
+            }
+        }
+        if best >= 3 {
+            found.push(Burst { svc: recs[g].svc.clone(), count: best, start: recs[best_i].text.clone() })
+        }
+        g = ge
+    }
+    found.sort_by { a, b =>
+        match b.count.cmp(a.count) {
+            .Equal => a.svc.cmp(b.svc),
+            o => o,
+        }
+    }
+    let out = ""
+    for b in found {
+        out.push("${b.svc} ${b.count} ${b.start}\n")
+    }
+    if out.is_empty() {
+        out.push("no bursts\n")
+    }
+    out
+}
+
+pub fn main() fails { std.sys.IoError, std.Malformed } {
+    provide { std.sys.Host } {
+        let text = std.sys.Fs.read_text("service.log")?
+        std.sys.Stdio.write_out(bursts(text))?
+    }
+}

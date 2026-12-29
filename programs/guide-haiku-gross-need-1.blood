@@ -1,0 +1,133 @@
+namespace app
+
+// Give `name` its id, numbering a part the first time it is seen.
+priv fn intern(mut ids: Map<str, u64>, mut names: Vec<str>, name: str) -> u64 {
+    if ids.lookup(name) is .Some(k) {
+        k
+    } else {
+        let fresh = names.len()
+        let _ = ids.insert(name.clone(), fresh)
+        names.push(name.clone())
+        fresh
+    }
+}
+
+// The `part,qty,level` lines for the purchased parts that `demand` reaches through `bom`.
+pub fn build_plan(bom: str, demand: str) -> str fails { std.Malformed, std.Overflow } {
+    let ids: Map<str, u64> = Map.new()
+    let names: Vec<str> = []
+    let ep: Vec<u64> = []
+    let ec: Vec<u64> = []
+    let eq: Vec<i64> = []
+    let dp: Vec<u64> = []
+    let dq: Vec<i64> = []
+
+    // Rows: skip the header line, then blank lines.
+    let bl = bom.lines()
+    for i in 1..bl.len() {
+        let l = bl[i].trim()
+        if !l.is_empty() {
+            let cols = l.split(",")
+            let p = intern(mut ids, mut names, cols[0].trim())
+            let c = intern(mut ids, mut names, cols[1].trim())
+            ep.push(p)
+            ec.push(c)
+            eq.push(std.num.parse_i64(cols[2].trim())?)
+        }
+    }
+    let dl = demand.lines()
+    for i in 1..dl.len() {
+        let l = dl[i].trim()
+        if !l.is_empty() {
+            let cols = l.split(",")
+            dp.push(intern(mut ids, mut names, cols[0].trim()))
+            dq.push(std.num.parse_i64(cols[1].trim())?)
+        }
+    }
+
+    let n = names.len()
+    let ne = ep.len()
+
+    // total[v]: units of v needed (demand plus everything pushed down from parents).
+    // lvl[v]: longest number of steps from a demanded part to v, or -1 if not reached.
+    let total: Vec<i64> = Vec.filled(n, 0)
+    let lvl: Vec<i64> = Vec.filled(n, -1)
+    let has_child: Vec<bool> = Vec.filled(n, false)
+    let indeg: Vec<u64> = Vec.filled(n, 0)
+    let start: Vec<u64> = Vec.filled(n + 1, 0)
+
+    for d in 0..dp.len() {
+        total[dp[d]] += dq[d]
+        lvl[dp[d]] = 0
+    }
+    for e in 0..ne {
+        has_child[ep[e]] = true
+        indeg[ec[e]] += 1
+        start[ep[e] + 1] += 1
+    }
+
+    // Compressed out-edge lists: the edges of part v are adj[start[v]..start[v+1]].
+    for v in 0..n {
+        start[v + 1] = start[v + 1] + start[v]
+    }
+    let cursor: Vec<u64> = start.clone()
+    let adj: Vec<u64> = Vec.filled(ne, 0)
+    for e in 0..ne {
+        let p = ep[e]
+        adj[cursor[p]] = e
+        cursor[p] += 1
+    }
+
+    // Kahn's topological order: a part is finished once all its parents are.
+    let queue: Vec<u64> = []
+    for v in 0..n {
+        if indeg[v] == 0 {
+            queue.push(v)
+        }
+    }
+    let head: u64 = 0
+    while head < queue.len() {
+        let u = queue[head]
+        head += 1
+        for k in start[u]..start[u + 1] {
+            let e = adj[k]
+            let c = ec[e]
+            total[c] += total[u] * eq[e]
+            if lvl[u] >= 0 && lvl[u] + 1 > lvl[c] {
+                lvl[c] = lvl[u] + 1
+            }
+            indeg[c] -= 1
+            if indeg[c] == 0 {
+                queue.push(c)
+            }
+        }
+    }
+
+    // Purchased parts (no children) that the demand reaches, in ascending name order.
+    let out_ids: Vec<u64> = []
+    for v in 0..n {
+        if !has_child[v] && lvl[v] >= 0 {
+            out_ids.push(v)
+        }
+    }
+    out_ids.sort_by { a, b => names[a].cmp(names[b]) }
+
+    let out: str = ""
+    for v in out_ids {
+        out.push("${names[v]},${total[v]},${lvl[v]}\n")
+    }
+    out
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    try {
+        let bom = std.sys.Fs.read_text("bom.csv")?
+        let demand = std.sys.Fs.read_text("demand.csv")?
+        std.sys.Stdio.write_out(build_plan(bom, demand)?)?
+        0
+    } catch {
+        std.sys.IoError { .. } => 1,
+        std.Malformed { .. } => 2,
+        std.Overflow {} => 2,
+    }
+}

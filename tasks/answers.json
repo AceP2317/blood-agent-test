@@ -1,0 +1,86 @@
+{
+ "open-spend": [
+  "66c602cd65f44f6a",
+  "4533145982eeb935",
+  "eb4c2eea73d18843",
+  "7a890e147f3724a4",
+  "00cc1d97619e7fc6"
+ ],
+ "late-days": [
+  "308b139b2a906a60",
+  "fccc8137a1419db6",
+  "d471779869cf8ace",
+  "8410f616be14ee6a",
+  "336267c9613dd682"
+ ],
+ "days-of-cover": [
+  "2f5aea30fb5b5c73",
+  "c1c5157af3fdc6d2",
+  "2e51e0177429a135",
+  "84cdef6c0509a797",
+  "a3f01e3e9f161be6"
+ ],
+ "job-times": [
+  "bbfe302a9f5f8752",
+  "923b959aeb994459",
+  "b5e5bc4a082b0a63",
+  "8554612ade35c735",
+  "82f119fc3b13bfd0"
+ ],
+ "error-bursts": [
+  "f55683edf3db716b",
+  "fb25155fbde9bca3",
+  "1c499984f6eed636",
+  "0404cb0d126ffd21",
+  "1fd4b5a043803624"
+ ],
+ "message-shapes": [
+  "f57ec66417ebbd24",
+  "14a5babfa09648c6",
+  "c171defcf5ffe8c0",
+  "41cf0aa349848043",
+  "0b889388b8b3a6af"
+ ],
+ "count-check": [
+  "a7643792bf63bcdd",
+  "b6365b58bdf6bfca",
+  "d94c0e1a187f4b43",
+  "d23ec62fa6759d78",
+  "e0798c5f72981e35"
+ ],
+ "receipt-match": [
+  "0b20f97a695ca455",
+  "4948a62e73660f52",
+  "c296a4cd30ebc072",
+  "87ad9cf7b1836f6a",
+  "2975ee1039fa252c"
+ ],
+ "price-in-effect": [
+  "1e44cfd6442699a9",
+  "b0201089590061d7",
+  "aee433bbc8aece58",
+  "e6fd410036430208",
+  "b4d492c4edb4edd5"
+ ],
+ "gross-need": [
+  "f7cb9a2ac95947ba",
+  "1504a726da89e1a0",
+  "325daf7d50af3d19",
+  "544463942c2af9dd",
+  "132d5562c0030da4"
+ ],
+ "cost-rollup": [
+  "d9bcdc961ec40875",
+  "44194071a8949fd4",
+  "68d2eac1f23c6393",
+  "0d031aa740dac4ca",
+  "c3c074ee7d6720b6"
+ ],
+ "net-need": [
+  "858b6cd932b5ff39",
+  "267965e85f1b11ad",
+  "2755d838c9e4f828",
+  "ef19ed3f5b62d71b",
+  "cfee965c34374768"
+ ]
+}

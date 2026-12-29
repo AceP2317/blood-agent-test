@@ -1,0 +1,96 @@
+namespace app
+
+fn digits(s: str, a: i64, b: i64) -> i64 {
+    let v: i64 = 0
+    let i: i64 = a
+    while i < b {
+        v = v * 10 + (s.byte(i.to_u64()).to_i64() - 48)
+        i = i + 1
+    }
+    v
+}
+
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let yy = if m <= 2 { y - 1 } else { y }
+    let era = yy / 400
+    let yoe = yy - era * 400
+    let mp = (m + 9) % 12
+    let doy = (153 * mp + 2) / 5 + d - 1
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    era * 146097 + doe
+}
+
+fn stamp(line: str) -> i64 {
+    let days = days_from_civil(digits(line, 0, 4), digits(line, 5, 7), digits(line, 8, 10))
+    days * 86400 + digits(line, 11, 13) * 3600 + digits(line, 14, 16) * 60 + digits(line, 17, 19)
+}
+
+fn idnum(tok: str) -> i64 {
+    digits(tok, 3, tok.len().to_i64())
+}
+
+fn main() needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let text = std.sys.Fs.read_text("jobs.log")?
+    let names: Vec<str> = Vec.new()
+    let started: std.Map<str, i64> = std.Map.new()
+    let finished: std.Map<str, i64> = std.Map.new()
+    let failed: std.Map<str, i64> = std.Map.new()
+    let longest: std.Map<str, i64> = std.Map.new()
+    let open_job: std.Map<i64, str> = std.Map.new()
+    let open_start: std.Map<i64, i64> = std.Map.new()
+    let stray: i64 = 0
+
+    for raw in text.split("\n") {
+        let line = raw.trim()
+        if line.len().to_i64() >= 20 {
+            let t = stamp(line)
+            let toks = line.split(" ")
+            let n = toks.len().to_i64()
+            if n >= 5 && toks[2] == "START" && toks[4].starts_with("id=") {
+                let name = toks[3].clone()
+                let id = idnum(toks[4])
+                if started.contains_str(name.clone()) {
+                    started.insert(name.clone(), (started.get(name.clone()) ?? 0) + 1)
+                } else {
+                    names.push(name.clone())
+                    started.insert(name.clone(), 1)
+                    finished.insert(name.clone(), 0)
+                    failed.insert(name.clone(), 0)
+                    longest.insert(name.clone(), -1)
+                }
+                open_job.insert(id, name.clone())
+                open_start.insert(id, t)
+            } else if n >= 5 && toks[2] == "END" && toks[3].starts_with("id=") {
+                let id = idnum(toks[3])
+                let is_fail = toks[4] == "status=fail"
+                if open_job.contains(id) {
+                    let name = (open_job.get(id) ?? "").clone()
+                    let dur = t - (open_start.get(id) ?? t)
+                    finished.insert(name.clone(), (finished.get(name.clone()) ?? 0) + 1)
+                    if is_fail {
+                        failed.insert(name.clone(), (failed.get(name.clone()) ?? 0) + 1)
+                    }
+                    if dur > (longest.get(name.clone()) ?? -1) {
+                        longest.insert(name.clone(), dur)
+                    }
+                    let _ = open_job.remove(id)
+                    let _ = open_start.remove(id)
+                } else {
+                    stray = stray + 1
+                }
+            }
+        }
+    }
+
+    names.sort()
+    for nm in names {
+        let st = started.get(nm.clone()) ?? 0
+        let fin = finished.get(nm.clone()) ?? 0
+        let fx = failed.get(nm.clone()) ?? 0
+        let lg = longest.get(nm.clone()) ?? -1
+        let lgs = if fin == 0 { "-" } else { "$lg" }
+        let un = st - fin
+        std.sys.Stdio.write_out("$nm finished=$fin failed=$fx longest=$lgs unfinished=$un\n")?
+    }
+    std.sys.Stdio.write_out("stray ends: $stray\n")?
+}

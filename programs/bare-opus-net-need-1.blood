@@ -1,0 +1,143 @@
+namespace app
+
+fn main() -> () needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    let none: u64 = 18446744073709551615
+    let ids: Map<str, u64> = Map.new()
+    let names: Vec<str> = []
+    let gross: Vec<i64> = []
+    let stock: Vec<i64> = []
+    let indeg: Vec<u64> = []
+    // Edges of each parent form a linked list: head[parent], then next[edge].
+    let head: Vec<u64> = []
+    let next: Vec<u64> = []
+    let child: Vec<u64> = []
+    let qty: Vec<i64> = []
+
+    let bom = std.sys.Fs.read_text("bom.csv")?
+    let first = true
+    for line in bom.lines() {
+        if first {
+            first = false
+            continue
+        }
+        let f = line.trim().split(",")
+        if f.len() < 3 {
+            continue
+        }
+        let p = ids.get(f[0]) ?? none
+        if p == none {
+            p = names.len()
+            ids.insert(f[0].clone(), p)
+            names.push(f[0].clone())
+            gross.push(0)
+            stock.push(0)
+            indeg.push(0)
+            head.push(none)
+        }
+        let c = ids.get(f[1]) ?? none
+        if c == none {
+            c = names.len()
+            ids.insert(f[1].clone(), c)
+            names.push(f[1].clone())
+            gross.push(0)
+            stock.push(0)
+            indeg.push(0)
+            head.push(none)
+        }
+        let q = f[2].parse_i64()?
+        next.push(head[p])
+        head[p] = child.len()
+        child.push(c)
+        qty.push(q)
+        indeg[c] = indeg[c] + 1
+    }
+
+    let demand = std.sys.Fs.read_text("demand.csv")?
+    first = true
+    for line in demand.lines() {
+        if first {
+            first = false
+            continue
+        }
+        let f = line.trim().split(",")
+        if f.len() < 2 {
+            continue
+        }
+        let p = ids.get(f[0]) ?? none
+        if p == none {
+            p = names.len()
+            ids.insert(f[0].clone(), p)
+            names.push(f[0].clone())
+            gross.push(0)
+            stock.push(0)
+            indeg.push(0)
+            head.push(none)
+        }
+        let q = f[1].parse_i64()?
+        gross[p] = gross[p] + q
+    }
+
+    // Parts that appear only in the stock file can never be needed.
+    let on_hand = std.sys.Fs.read_text("stock.csv")?
+    first = true
+    for line in on_hand.lines() {
+        if first {
+            first = false
+            continue
+        }
+        let f = line.trim().split(",")
+        if f.len() < 2 {
+            continue
+        }
+        let p = ids.get(f[0]) ?? none
+        if p != none {
+            stock[p] = f[1].parse_i64()?
+        }
+    }
+
+    // Visit every part after all of its parents.
+    let queue: Vec<u64> = []
+    let i: u64 = 0
+    while i < names.len() {
+        if indeg[i] == 0 {
+            queue.push(i)
+        }
+        i = i + 1
+    }
+    let at: u64 = 0
+    while at < queue.len() {
+        let p = queue[at]
+        at = at + 1
+        let net: i64 = 0
+        if gross[p] > stock[p] {
+            net = gross[p] - stock[p]
+        }
+        let e = head[p]
+        while e != none {
+            let c = child[e]
+            if net > 0 {
+                gross[c] = gross[c] + net * qty[e]
+            }
+            indeg[c] = indeg[c] - 1
+            if indeg[c] == 0 {
+                queue.push(c)
+            }
+            e = next[e]
+        }
+    }
+
+    names.sort()
+    let out: str = ""
+    for name in names {
+        let p = ids.get(name) ?? none
+        let g = gross[p]
+        if g > 0 {
+            let used = stock[p]
+            if used > g {
+                used = g
+            }
+            out.push("${name} gross ${g} stock ${used} net ${g - used}\n")
+        }
+    }
+    std.sys.Stdio.write_out(out)?
+}

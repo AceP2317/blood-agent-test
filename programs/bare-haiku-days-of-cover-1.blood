@@ -1,0 +1,122 @@
+namespace app
+
+// Byte at position a, as a number.
+fn at(s: str, a: u64) -> i64 {
+    let c = s.byte(a)
+    return c.to_i64()
+}
+
+// Position of the first comma in s, or s.len() if there is none.
+fn first_comma(s: str) -> u64 {
+    let n = s.len()
+    let p: u64 = 0
+    while p < n {
+        if at(s, p) == 44 {
+            return p
+        }
+        p = p + 1
+    }
+    return n
+}
+
+// Position of the last comma before position end, or 0 if there is none.
+fn last_comma_before(s: str, end: u64) -> u64 {
+    let p = end
+    while p > 0 {
+        p = p - 1
+        if at(s, p) == 44 {
+            return p
+        }
+    }
+    return 0
+}
+
+fn main() needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    let s = std.sys.Fs.read_text("stock.csv")?
+    let lines = s.split("\n")
+
+    let parts: Vec<str> = Vec.new()
+    let descs: Vec<str> = Vec.new()
+    let ons: Vec<i64> = Vec.new()
+    let dailies: Vec<i64> = Vec.new()
+
+    let total: i64 = 0
+    let header = true
+
+    for raw in lines {
+        let line = raw.clone()
+        let len = line.len()
+        if len > 0 {
+            if at(line, len - 1) == 13 {
+                len = len - 1
+            }
+        }
+        if len > 0 {
+            if header {
+                header = false
+            } else {
+                // The last two fields are numbers, so split from the right.
+                // Everything between the first comma and the on_hand comma is the description.
+                let body = line[0..len]
+                let n = body.len()
+                let c3 = last_comma_before(body, n)
+                let c2 = last_comma_before(body, c3)
+                let c1 = first_comma(body)
+
+                let part = body[0..c1]
+                let mid = body[c1 + 1..c2]
+                let on_s = body[c2 + 1..c3]
+                let dy_s = body[c3 + 1..n]
+
+                let desc: str = mid.clone()
+                let mlen = mid.len()
+                if mlen >= 2 {
+                    if at(mid, 0) == 34 {
+                        let inner: str = mid[1..mlen - 1].clone()
+                        desc = inner.replace("\"\"", "\"").clone()
+                    }
+                }
+
+                let on = std.text.parse_i64(on_s)?
+                if on < 0 {
+                    on = 0
+                }
+                let daily = std.text.parse_i64(dy_s)?
+
+                total = total + 1
+                if daily > 0 {
+                    if on < 10 * daily {
+                        parts.push(part.clone())
+                        descs.push(desc.clone())
+                        ons.push(on)
+                        dailies.push(daily)
+                    }
+                }
+            }
+        }
+    }
+
+    let cnt = parts.len()
+    let idx: Vec<u64> = Vec.new()
+    let k: u64 = 0
+    while k < cnt {
+        idx.push(k)
+        k = k + 1
+    }
+
+    // Exact cover on/daily compared by cross multiplication, then part ascending.
+    idx.sort_by(|a, b| (ons[a] * dailies[b]).cmp(ons[b] * dailies[a]).then(parts[a].cmp(parts[b])))
+
+    for i in idx {
+        // cover = on/daily, cut to one decimal: floor(10*on/daily) tenths.
+        let q = (ons[i] * 10) / dailies[i]
+        let ip = q / 10
+        let fp = q % 10
+        let p = parts[i]
+        let d = descs[i]
+        std.sys.Stdio.write_out("${p}|${d}|${ip}.${fp}\n")?
+    }
+
+    let shown = cnt.to_i64()
+    std.sys.Stdio.write_out("${shown} of ${total} parts under 10 days\n")?
+}

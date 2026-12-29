@@ -1,0 +1,5 @@
+    2 WARN part "*" not found in bin #
+    2 ERROR retry # of #
+    1 WARN bad mark " near #
+    1 WARN disk nearly full
+    1 WARN late reply after #.#s

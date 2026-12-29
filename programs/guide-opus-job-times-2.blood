@@ -1,0 +1,101 @@
+namespace app
+
+/// The totals of one job name.
+pub struct Job {
+    name: str
+    finished: u64 = 0
+    failed: u64 = 0
+    longest: i64 = 0
+    unfinished: u64 = 0
+}
+
+/// A run that is going: which job it belongs to, and when it began.
+@derive(Copy)
+pub struct Run {
+    job: u64
+    start: i64
+}
+
+/// Seconds since 1970-01-01 for `YYYY-MM-DD` and `HH:MM:SS`.
+priv fn seconds_of(date: str, time: str) -> i64 fails { std.Malformed, std.Overflow } {
+    let d = date.split("-")
+    let t = time.split(":")
+    if d.len() != 3 || t.len() != 3 { return 0 }
+    let year = std.num.parse_i64(d[0])?
+    let month = std.num.parse_i64(d[1])?
+    let day = std.num.parse_i64(d[2])?
+    let hour = std.num.parse_i64(t[0])?
+    let minute = std.num.parse_i64(t[1])?
+    let second = std.num.parse_i64(t[2])?
+    // Count years from March, so that a leap day comes last.
+    let y: i64 = if month <= 2 { year - 1 } else { year }
+    let m: i64 = if month <= 2 { month + 9 } else { month - 3 }
+    let days = y * 365 + y / 4 - y / 100 + y / 400 + (m * 153 + 2) / 5 + day
+    days * 86400 + hour * 3600 + minute * 60 + second
+}
+
+/// The report for the whole log.
+pub fn report(text: str) -> str fails { std.Malformed, std.Overflow } {
+    let jobs: Vec<Job> = []
+    let index: Map<str, u64> = Map.new()
+    let going: Map<str, Run> = Map.new()
+    let stray: u64 = 0
+    for line in text.lines() {
+        let w = line.split(" ")
+        if w.len() != 5 { continue }
+        if w[2] == "START" && w[4].starts_with("id=") {
+            let start = seconds_of(w[0], w[1])?
+            let job: u64 = jobs.len()
+            if index.get_cloned(w[3]) is .Some(known) {
+                job = known
+            } else {
+                jobs.push(Job { name: w[3].clone() })
+                index.insert(w[3].clone(), job)
+            }
+            if going.remove(w[4]) is .Some(old) {
+                jobs[old.job].unfinished += 1
+            }
+            going.insert(w[4].clone(), Run { job, start })
+        } else if w[2] == "END" && w[3].starts_with("id=") && w[4].starts_with("status=") {
+            let end = seconds_of(w[0], w[1])?
+            if going.remove(w[3]) is .Some(run) {
+                let length = end - run.start
+                jobs[run.job].finished += 1
+                if w[4] == "status=fail" { jobs[run.job].failed += 1 }
+                if length > jobs[run.job].longest { jobs[run.job].longest = length }
+            } else {
+                stray += 1
+            }
+        }
+    }
+    going.for_each { _, run => jobs[run.job].unfinished += 1 }
+    jobs.sort_by { a, b => a.name.cmp(b.name) }
+    let out = ""
+    for j in jobs {
+        let longest = if j.finished == 0 { "-" } else { "${j.longest}" }
+        out.push("${j.name} finished=${j.finished} failed=${j.failed} longest=$longest unfinished=${j.unfinished}\n")
+    }
+    out.push("stray ends: $stray\n")
+    out
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    try {
+        let text = std.text.from_utf8_lossy(std.sys.Fs.read("jobs.log")?)
+        std.sys.Stdio.write_out(report(text)?)?
+        0
+    } catch {
+        std.sys.IoError { path, .. } => {
+            std.sys.Stdio.eprintln("I/O error: $path")
+            1
+        },
+        std.Malformed { .. } => {
+            std.sys.Stdio.eprintln("bad time in jobs.log")
+            1
+        },
+        std.Overflow {} => {
+            std.sys.Stdio.eprintln("bad time in jobs.log")
+            1
+        },
+    }
+}

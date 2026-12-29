@@ -1,0 +1,11 @@
+2027-02-28T23:59:40 ERROR pricing timeout after 30s
+2027-03-01T00:00:39 ERROR pricing bad reply
+2027-02-28T23:59:50 ERROR pricing timeout after 30s
+2027-03-01T00:00:40 ERROR pricing timeout after 30s
+2027-02-28T12:00:00 ERROR stock refused
+2027-02-28T12:00:30 ERROR stock refused
+2027-02-28T12:01:00 ERROR stock refused
+2027-02-28T09:00:05 ERROR labels bad reply
+2027-02-28T09:00:05 ERROR labels bad reply
+2027-02-28T09:00:06 WARN labels ERROR code 7
+2027-02-28T09:00:01 ERROR labels bad reply

@@ -1,0 +1,202 @@
+namespace app
+
+fn intern(mut ids: Map<str, u64>, mut names: Vec<str>, name: str) -> u64 {
+    let cur = ids.get(name) ?? 0;
+    if cur > 0 {
+        return cur - 1;
+    }
+    let id = names.len();
+    names.push(name.clone());
+    ids.insert(name.clone(), id + 1);
+    return id;
+}
+
+fn main() needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.Overflow, std.NotFound } {
+    let ids: Map<str, u64> = Map.new();
+    let names: Vec<str> = Vec.new();
+
+    // BOM edges
+    let ep: Vec<u64> = Vec.new();
+    let ec: Vec<u64> = Vec.new();
+    let eq: Vec<i64> = Vec.new();
+    let bom = std.sys.Fs.read_text("bom.csv")?;
+    let first = true;
+    for line in bom.split("\n") {
+        if first {
+            first = false;
+        } else {
+            let t = line.trim();
+            if t.len() > 0 {
+                let f = t.split(",");
+                let p = intern(mut ids, mut names, f[0].trim());
+                let c = intern(mut ids, mut names, f[1].trim());
+                let q = f[2].trim().parse_i64()?;
+                ep.push(p);
+                ec.push(c);
+                eq.push(q);
+            }
+        }
+    }
+
+    // Demand
+    let dp: Vec<u64> = Vec.new();
+    let dq: Vec<i64> = Vec.new();
+    let demand = std.sys.Fs.read_text("demand.csv")?;
+    first = true;
+    for line in demand.split("\n") {
+        if first {
+            first = false;
+        } else {
+            let t = line.trim();
+            if t.len() > 0 {
+                let f = t.split(",");
+                let p = intern(mut ids, mut names, f[0].trim());
+                let q = f[1].trim().parse_i64()?;
+                dp.push(p);
+                dq.push(q);
+            }
+        }
+    }
+
+    // Stock
+    let sp: Vec<u64> = Vec.new();
+    let sq: Vec<i64> = Vec.new();
+    let stock = std.sys.Fs.read_text("stock.csv")?;
+    first = true;
+    for line in stock.split("\n") {
+        if first {
+            first = false;
+        } else {
+            let t = line.trim();
+            if t.len() > 0 {
+                let f = t.split(",");
+                let known = ids.get(f[0].trim()) ?? 0;
+                if known > 0 {
+                    sp.push(known - 1);
+                    sq.push(f[1].trim().parse_i64()?);
+                }
+            }
+        }
+    }
+
+    let n = names.len();
+    let m = ep.len();
+    let gross: Vec<i64> = Vec.new();
+    let stock_of: Vec<i64> = Vec.new();
+    let indeg: Vec<u64> = Vec.new();
+    let start: Vec<u64> = Vec.new();
+    let net: Vec<i64> = Vec.new();
+    let i = 0;
+    while i < n {
+        gross.push(0);
+        stock_of.push(0);
+        indeg.push(0);
+        net.push(0);
+        i = i + 1;
+    }
+    i = 0;
+    while i <= n {
+        start.push(0);
+        i = i + 1;
+    }
+    i = 0;
+    while i < dp.len() {
+        gross[dp[i]] = gross[dp[i]] + dq[i];
+        i = i + 1;
+    }
+    i = 0;
+    while i < sp.len() {
+        stock_of[sp[i]] = stock_of[sp[i]] + sq[i];
+        i = i + 1;
+    }
+
+    // Adjacency in CSR form, grouped by parent
+    i = 0;
+    while i < m {
+        start[ep[i] + 1] = start[ep[i] + 1] + 1;
+        indeg[ec[i]] = indeg[ec[i]] + 1;
+        i = i + 1;
+    }
+    i = 0;
+    while i < n {
+        start[i + 1] = start[i + 1] + start[i];
+        i = i + 1;
+    }
+    let fillpos: Vec<u64> = Vec.new();
+    let adjc: Vec<u64> = Vec.new();
+    let adjq: Vec<i64> = Vec.new();
+    i = 0;
+    while i < m {
+        adjc.push(0);
+        adjq.push(0);
+        i = i + 1;
+    }
+    i = 0;
+    while i < n {
+        fillpos.push(start[i]);
+        i = i + 1;
+    }
+    i = 0;
+    while i < m {
+        let p = ep[i];
+        let slot = fillpos[p];
+        adjc[slot] = ec[i];
+        adjq[slot] = eq[i];
+        fillpos[p] = slot + 1;
+        i = i + 1;
+    }
+
+    // Kahn topological order, parents before children
+    let queue: Vec<u64> = Vec.new();
+    i = 0;
+    while i < n {
+        if indeg[i] == 0 {
+            queue.push(i);
+        }
+        i = i + 1;
+    }
+    let qh = 0;
+    while qh < queue.len() {
+        let u = queue[qh];
+        qh = qh + 1;
+        let nu = gross[u] - stock_of[u];
+        if nu < 0 {
+            nu = 0;
+        }
+        net[u] = nu;
+        let k = start[u];
+        while k < start[u + 1] {
+            let c = adjc[k];
+            gross[c] = gross[c] + nu * adjq[k];
+            indeg[c] = indeg[c] - 1;
+            if indeg[c] == 0 {
+                queue.push(c);
+            }
+            k = k + 1;
+        }
+    }
+
+    // Collect printed names, sorted
+    let outnames: Vec<str> = Vec.new();
+    i = 0;
+    while i < n {
+        if gross[i] > 0 {
+            outnames.push(names[i].clone());
+        }
+        i = i + 1;
+    }
+    outnames.sort();
+
+    let out = "".clone();
+    let j = 0;
+    while j < outnames.len() {
+        let id = (ids.get(outnames[j]) ?? 1) - 1;
+        let g = gross[id];
+        let nt = net[id];
+        let s = g - nt;
+        let line = "${outnames[j]} gross ${g} stock ${s} net ${nt}\n";
+        out.push(line);
+        j = j + 1;
+    }
+    std.sys.Stdio.write_out(out)?;
+}

@@ -1,0 +1,112 @@
+namespace app
+
+/// One delivery reduced to what the report needs: its promised month (YYYY*100+MM),
+/// whether it is still open, and its days late (0 when it was not late).
+pub struct Row { key: i64, open: bool, late: i64 }
+
+/// Days from 1970-01-01 to the civil date y-m-d (proleptic Gregorian calendar).
+pub fn day_number(y0: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y0 - 1 } else { y0 }
+    let era = (if y >= 0 { y } else { y - 399 }) / 400
+    let yoe = y - era * 400
+    let mp = if m > 2 { m - 3 } else { m + 9 }
+    let doy = (153 * mp + 2) / 5 + d - 1
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    era * 146097 + doe - 719468
+}
+
+/// Split `YYYY-MM-DD` into year, month and day.
+pub fn parse_date(s: str) -> (i64, i64, i64) fails { std.Malformed, std.Overflow } {
+    let parts = s.trim().split("-")
+    let y = std.num.parse_i64(parts[0].trim())?
+    let m = std.num.parse_i64(parts[1].trim())?
+    let d = std.num.parse_i64(parts[2].trim())?
+    (y, m, d)
+}
+
+/// Read every delivery line after the header. Fields are taken from the end of the line,
+/// so the promised date is the second-to-last field and the received date the last.
+pub fn read_rows(text: str) -> Vec<Row> fails { std.Malformed, std.Overflow } {
+    let rows: Vec<Row> = []
+    let first = true
+    for line in text.lines() {
+        let l = line.trim()
+        if !l.is_empty() {
+            if first {
+                first = false
+            } else {
+                let f = l.split(",")
+                if f.len() >= 4 {
+                    let n = f.len()
+                    let p = parse_date(f[n - 2])?
+                    let promised = day_number(p.0, p.1, p.2)
+                    let open = f[n - 1].trim().is_empty()
+                    let late: i64 = 0
+                    if !open {
+                        let r = parse_date(f[n - 1])?
+                        let received = day_number(r.0, r.1, r.2)
+                        if received > promised {
+                            late = received - promised
+                        }
+                    }
+                    rows.push(Row { key: p.0 * 100 + p.1, open, late })
+                }
+            }
+        }
+    }
+    rows.sort_by { a, b => a.key.cmp(b.key) }
+    rows
+}
+
+/// Write one report line per month, earliest month first. `rows` must be sorted by key.
+pub fn report(rows: Vec<Row>) -> str {
+    let out = ""
+    let n = rows.len()
+    let i: u64 = 0
+    while i < n {
+        let key = rows[i].key
+        let recv: u64 = 0
+        let late: u64 = 0
+        let open: u64 = 0
+        let worst: i64 = 0
+        while i < n && rows[i].key == key {
+            if rows[i].open {
+                open += 1
+            } else {
+                recv += 1
+                if rows[i].late > 0 {
+                    late += 1
+                    if rows[i].late > worst {
+                        worst = rows[i].late
+                    }
+                }
+            }
+            i += 1
+        }
+        let year = key / 100
+        let month = key % 100
+        let mon = if month < 10 { "0$month" } else { "$month" }
+        // Percent on time, one decimal, half up: round(1000 * ontime / recv) in tenths.
+        let pct = if recv == 0 {
+            "-"
+        } else {
+            let ontime = recv - late
+            let t = (2000 * ontime + recv) / (2 * recv)
+            "${t / 10}.${t % 10}"
+        }
+        out.push("$year-$mon received=$recv late=$late ontime=$pct worst=$worst open=$open\n")
+    }
+    out
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    try {
+        let text = std.sys.Fs.read_text("receipts.csv")?
+        std.sys.Stdio.write_out(report(read_rows(text)?))?
+        0
+    } catch {
+        std.sys.IoError { .. } => 1,
+        std.Malformed { .. } => 2,
+        std.Overflow {} => 2,
+    }
+}

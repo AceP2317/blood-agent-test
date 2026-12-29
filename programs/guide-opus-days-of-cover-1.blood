@@ -1,0 +1,119 @@
+namespace app
+
+/// A part whose cover is under 10 days; `days` and `rest` are `on_hand / daily` and `on_hand % daily`.
+pub struct Low {
+    part: str
+    description: str
+    days: u64
+    rest: u64
+    daily: u64
+}
+
+/// The plain text of a description field.
+priv fn unquote(field: str) -> str {
+    let n = field.len()
+    if n >= 2 && field.starts_with("\"") && field.ends_with("\"") {
+        let inner: str = field[1..n - 1].clone()
+        return inner.replace("\"\"", "\"")
+    }
+    field.clone()
+}
+
+/// Compares `an / ad` with `bn / bd` exactly, without multiplying, so it cannot overflow.
+priv fn compare_ratio(an: u64, ad: u64, bn: u64, bd: u64) -> Ordering {
+    loop (n1: u64 = an, d1: u64 = ad, n2: u64 = bn, d2: u64 = bd) {
+        let q1 = n1 / d1
+        let q2 = n2 / d2
+        if q1 != q2 { return q1.cmp(q2) }
+        let r1 = n1 % d1
+        let r2 = n2 % d2
+        if r1 == 0 || r2 == 0 { return r1.cmp(r2) }
+        // r1/d1 against r2/d2 orders the same way as d2/r2 against d1/r1.
+        continue(d2, r2, d1, r1)
+    }
+}
+
+/// The first decimal of `rest / daily`, cut, where `rest < daily`.
+priv fn tenths(rest: u64, daily: u64) -> u64 {
+    let digit: u64 = 0
+    let acc: u64 = 0
+    for _ in 0..10 {
+        if acc >= daily - rest {
+            acc -= daily - rest
+            digit += 1
+        } else {
+            acc += rest
+        }
+    }
+    digit
+}
+
+priv fn report(text: str) -> str fails { std.Malformed, std.Overflow, std.NotFound } {
+    let low: Vec<Low> = []
+    let total: u64 = 0
+    let header = true
+    for line in text.lines() {
+        if header {
+            header = false
+            continue
+        }
+        if line.is_empty() { continue }
+        total += 1
+        let first = line.split_once(",")?
+        let last = first.after.rsplit_once(",")?
+        let middle = last.before.rsplit_once(",")?
+        let daily = std.num.parse_u64(last.after.trim())?
+        if daily == 0 { continue }
+        let stock = middle.after.trim()
+        let on_hand: u64 = 0
+        if !stock.starts_with("-") { on_hand = std.num.parse_u64(stock)? }
+        if on_hand / daily >= 10 { continue }
+        low.push(Low {
+            part: first.before.clone(),
+            description: unquote(middle.before),
+            days: on_hand / daily,
+            rest: on_hand % daily,
+            daily: daily,
+        })
+    }
+    low.sort_by { a, b =>
+        match a.days.cmp(b.days) {
+            .Equal => match compare_ratio(a.rest, a.daily, b.rest, b.daily) {
+                .Equal => a.part.cmp(b.part),
+                o => o,
+            },
+            o => o,
+        }
+    }
+    let out = ""
+    for p in low {
+        out.push("${p.part}|${p.description}|${p.days}.${tenths(p.rest, p.daily)}\n")
+    }
+    out.push("${low.len()} of $total parts under 10 days\n")
+    out
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    try {
+        let text = std.sys.Fs.read_text("stock.csv")?
+        std.sys.Stdio.write_out(report(text)?)?
+        0
+    } catch {
+        std.sys.IoError { path, .. } => {
+            std.sys.Stdio.eprintln("I/O error: $path")
+            1
+        },
+        std.Malformed { .. } => {
+            std.sys.Stdio.eprintln("stock.csv: malformed text or number")
+            2
+        },
+        std.Overflow {} => {
+            std.sys.Stdio.eprintln("stock.csv: number out of range")
+            2
+        },
+        std.NotFound {} => {
+            std.sys.Stdio.eprintln("stock.csv: a line has too few fields")
+            2
+        },
+    }
+}

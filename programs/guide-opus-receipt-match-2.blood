@@ -1,0 +1,130 @@
+namespace app
+
+/// One purchase order line and the quantity still left on it.
+pub struct OrderLine {
+    po: str
+    line: i64
+    left: i64
+}
+
+/// Count and amount of the invoices with one status.
+pub struct Tally {
+    count: u64 = 0
+    cents: i64 = 0
+}
+
+priv fn add(mut t: Tally, cents: i64) {
+    t.count += 1
+    t.cents += cents
+}
+
+/// Cents as dollars with two decimal places.
+priv fn dollars(cents: i64) -> str {
+    let sign = if cents < 0 { "-" } else { "" }
+    let abs = if cents < 0 { 0 - cents } else { cents }
+    let whole = abs / 100
+    let tens = abs % 100 / 10
+    let ones = abs % 10
+    "${sign}${whole}.${tens}${ones}"
+}
+
+/// The data rows of a CSV text: no header, no blank lines, split at commas.
+priv fn rows(text: str) -> Vec<Vec<str>> {
+    let out: Vec<Vec<str>> = []
+    let header = true
+    for raw in text.lines() {
+        if header {
+            header = false
+        } else {
+            let l = raw.trim()
+            if !l.is_empty() {
+                out.push(l.split(","))
+            }
+        }
+    }
+    out
+}
+
+priv fn solve(receipts: str, invoices: str) -> str fails { std.Malformed, std.Overflow } {
+    let index: Map<str, u64> = Map.new()
+    let orders: Vec<OrderLine> = []
+    for r in rows(receipts) {
+        let line = std.num.parse_i64(r[1].trim())?
+        let qty = std.num.parse_i64(r[2].trim())?
+        let key = "${r[0]},${line}"
+        if index.lookup(key) is .Some(i) {
+            orders[i].left += qty
+        } else {
+            index.insert(key, orders.len())
+            orders.push(OrderLine { po: r[0].clone(), line, left: qty })
+        }
+    }
+
+    let out = ""
+    let matched = Tally {}
+    let short = Tally {}
+    let none = Tally {}
+    for r in rows(invoices) {
+        let line = std.num.parse_i64(r[2].trim())?
+        let qty = std.num.parse_i64(r[3].trim())?
+        let cents = std.num.parse_i64(r[4].trim())?
+        let key = "${r[1]},${line}"
+        let left: i64 = 0
+        let at: u64 = 0
+        if index.lookup(key) is .Some(i) {
+            at = i
+            left = orders[i].left
+        }
+        if left <= 0 {
+            add(mut none, cents)
+            out.push("${r[0]}: no receipt\n")
+        } else if left >= qty {
+            orders[at].left = left - qty
+            add(mut matched, cents)
+            out.push("${r[0]}: matched\n")
+        } else {
+            orders[at].left = 0
+            add(mut short, cents)
+            out.push("${r[0]}: short ${qty - left}\n")
+        }
+    }
+
+    out.push("matched ${matched.count} ${dollars(matched.cents)}\n")
+    out.push("short ${short.count} ${dollars(short.cents)}\n")
+    out.push("no receipt ${none.count} ${dollars(none.cents)}\n")
+
+    orders.sort_by { a, b =>
+        match a.po.cmp(b.po) {
+            .Equal => a.line.cmp(b.line),
+            o => o,
+        }
+    }
+    for o in orders {
+        if o.left > 0 {
+            out.push("left ${o.po} ${o.line} ${o.left}\n")
+        }
+    }
+    out
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    try {
+        let receipts = std.sys.Fs.read_text("receipts.csv")?
+        let invoices = std.sys.Fs.read_text("invoices.csv")?
+        std.sys.Stdio.write_out(solve(receipts, invoices)?)?
+        0
+    } catch {
+        std.sys.IoError { path, .. } => {
+            std.sys.Stdio.eprintln("I/O error: $path")
+            1
+        },
+        std.Malformed { .. } => {
+            std.sys.Stdio.eprintln("malformed input")
+            2
+        },
+        std.Overflow {} => {
+            std.sys.Stdio.eprintln("number out of range")
+            2
+        },
+    }
+}

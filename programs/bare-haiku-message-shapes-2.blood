@@ -1,0 +1,157 @@
+namespace app
+
+struct Group {
+    count: u64
+    level: str
+    shape: str
+    taken: bool
+}
+
+fn shape_of(msg: str) -> str {
+    let n: u64 = msg.len()
+    let out = ""
+    let i: u64 = 0
+    while i < n {
+        let b = msg.byte(i)
+        if b == 34 {
+            let j: u64 = i + 1
+            let found = false
+            while j < n && !found {
+                if msg.byte(j) == 34 {
+                    found = true
+                } else {
+                    j = j + 1
+                }
+            }
+            if found {
+                out = "${out}\"*\""
+                i = j + 1
+            } else {
+                out = "${out}\""
+                i = i + 1
+            }
+        } else if b >= 48 && b <= 57 {
+            while i < n && msg.byte(i) >= 48 && msg.byte(i) <= 57 {
+                i = i + 1
+            }
+            out = "${out}#"
+        } else {
+            let ch = msg[i..i + 1]
+            out = "${out}${ch}"
+            i = i + 1
+        }
+    }
+    out
+}
+
+fn cmp_str(a: str, b: str) -> i64 {
+    let na: u64 = a.len()
+    let nb: u64 = b.len()
+    let i: u64 = 0
+    while i < na && i < nb {
+        let x = a.byte(i)
+        let y = b.byte(i)
+        if x < y {
+            return -1
+        }
+        if x > y {
+            return 1
+        }
+        i = i + 1
+    }
+    if na < nb {
+        return -1
+    }
+    if na > nb {
+        return 1
+    }
+    0
+}
+
+fn ranks_before(a: Group, b: Group) -> bool {
+    if a.count != b.count {
+        return a.count > b.count
+    }
+    let c = cmp_str(a.shape, b.shape)
+    if c != 0 {
+        return c < 0
+    }
+    cmp_str(a.level, b.level) < 0
+}
+
+fn pad5(s: str) -> str {
+    let r = s.clone()
+    while r.len() < 5 {
+        r = " ${r}"
+    }
+    r
+}
+
+fn main() needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let text = std.sys.Fs.read_text("app.log")?
+    let lines = text.split("\n")
+    let counts: Map<str, u64> = Map.new()
+    for line0 in lines {
+        let line = line0
+        if line.len() > 0 && line.byte(line.len() - 1) == 13 {
+            line = line[0..line.len() - 1]
+        }
+        let n: u64 = line.len()
+        let sp1: u64 = 0
+        while sp1 < n && line.byte(sp1) != 32 {
+            sp1 = sp1 + 1
+        }
+        if sp1 + 1 >= n {
+            continue
+        }
+        let sp2: u64 = sp1 + 1
+        while sp2 < n && line.byte(sp2) != 32 {
+            sp2 = sp2 + 1
+        }
+        let level = line[sp1 + 1..sp2]
+        if level == "INFO" {
+            continue
+        }
+        let msg = ""
+        if sp2 < n {
+            msg = line[sp2 + 1..n]
+        }
+        let shape = shape_of(msg)
+        let key = "${level} ${shape}"
+        let c: u64 = counts.get(key) ?? 0
+        counts.insert(key, c + 1)
+    }
+
+    let groups: Vec<Group> = Vec.new()
+    for (key, c) in counts.entries() {
+        let sp: u64 = key.find(" ") ?? 0
+        let level = key[0..sp].clone()
+        let shape = key[sp + 1..key.len()].clone()
+        groups.push(Group { count: c, level: level, shape: shape, taken: false })
+    }
+
+    let total: u64 = groups.len()
+    let k: u64 = 0
+    while k < 5 && k < total {
+        let has_best = false
+        let best: u64 = 0
+        let idx: u64 = 0
+        while idx < total {
+            if !groups[idx].taken {
+                if !has_best || ranks_before(groups[idx], groups[best]) {
+                    best = idx
+                    has_best = true
+                }
+            }
+            idx = idx + 1
+        }
+        if !has_best {
+            break
+        }
+        groups[best].taken = true
+        let g = groups[best]
+        let line = "${pad5("${g.count}")} ${g.level} ${g.shape}\n"
+        std.sys.Stdio.write_out(line)?
+        k = k + 1
+    }
+}

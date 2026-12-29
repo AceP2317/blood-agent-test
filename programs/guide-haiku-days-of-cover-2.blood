@@ -1,0 +1,112 @@
+namespace app
+
+/// One stock line: the part code, its plain description, and the stock figures.
+pub struct Part { id: str, desc: str, on_hand: u64, daily: u64 }
+
+/// True when a/b < c/d, for b > 0 and d > 0. Exact, and it never multiplies,
+/// so it cannot overflow. Works like Euclid's algorithm on the remainders.
+pub fn frac_less(a: u64, b: u64, c: u64, d: u64) -> bool {
+    let qa = a / b
+    let qc = c / d
+    if qa != qc {
+        return qa < qc
+    }
+    let ra = a % b
+    let rc = c % d
+    if rc == 0 {
+        return false
+    }
+    if ra == 0 {
+        return true
+    }
+    // ra/b < rc/d  <=>  d/rc < b/ra
+    frac_less(d, rc, b, ra)
+}
+
+/// The cover a/b cut (not rounded) to one decimal place, for 0 <= cover < 10.
+pub fn cover_text(on: u64, daily: u64) -> str {
+    let whole = on / daily
+    let tenth = (on % daily) * 10 / daily
+    "${whole}.${tenth}"
+}
+
+/// Drops one trailing carriage return, if the line has one.
+pub fn strip_cr(line: str) -> str {
+    if line.len() > 0 && line.byte(line.len() - 1) == 13 {
+        line[0..line.len() - 1].clone()
+    } else {
+        line.clone()
+    }
+}
+
+/// Parses `part,description,on_hand,daily_use`. The last two commas are the
+/// field separators; the description between the first comma and the
+/// second-to-last comma may hold commas and doubled quotes.
+pub fn parse_line(line: str) -> Part fails { std.Malformed, std.Overflow } {
+    let commas: Vec<u64> = []
+    for i in 0..line.len() {
+        if line.byte(i) == 44 {
+            commas.push(i)
+        }
+    }
+    let n = commas.len()
+    let c0 = commas[0]
+    let c1 = commas[n - 2]
+    let c2 = commas[n - 1]
+
+    let id = line[0..c0].clone()
+    let raw = line[c0 + 1..c1].clone()
+    let desc = if raw.len() >= 2 && raw.byte(0) == 34 && raw.byte(raw.len() - 1) == 34 {
+        let inner = raw[1..raw.len() - 1].clone()
+        inner.replace("\"\"", "\"")
+    } else {
+        raw
+    }
+
+    let on = std.num.parse_i64(line[c1 + 1..c2].trim())?
+    let daily = std.num.parse_i64(line[c2 + 1..].trim())?
+    let on_hand: u64 = if on < 0 { 0 } else { on.to_u64() }
+    let daily_use: u64 = if daily < 0 { 0 } else { daily.to_u64() }
+    Part { id, desc, on_hand, daily: daily_use }
+}
+
+/// Builds the whole report from the text of stock.csv.
+pub fn report(text: str) -> str fails { std.Malformed, std.Overflow } {
+    let lines = text.lines()
+    let total: u64 = 0
+    let under: Vec<Part> = []
+    for i in 1..lines.len() {
+        let line = strip_cr(lines[i])
+        if !line.is_empty() {
+            total += 1
+            let p = parse_line(line)?
+            if p.daily > 0 && frac_less(p.on_hand, p.daily, 10, 1) {
+                under.push(p)
+            }
+        }
+    }
+
+    under.sort_by { a, b =>
+        if frac_less(a.on_hand, a.daily, b.on_hand, b.daily) {
+            .Less
+        } else if frac_less(b.on_hand, b.daily, a.on_hand, a.daily) {
+            .Greater
+        } else {
+            a.id.cmp(b.id)
+        }
+    }
+
+    let out = ""
+    for p in under {
+        out.push("${p.id}|${p.desc}|${cover_text(p.on_hand, p.daily)}\n")
+    }
+    out.push("${under.len()} of ${total} parts under 10 days\n")
+    out
+}
+
+pub fn main() fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    provide { std.sys.Host } {
+        let text = std.sys.Fs.read_text("stock.csv")?
+        std.sys.Stdio.write_out(report(text)?)?
+    }
+}

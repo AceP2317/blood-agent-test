@@ -1,0 +1,125 @@
+namespace app
+
+fn parse_num(s: str) -> i64 fails { std.Overflow, std.Malformed } {
+    std.num.parse_i64(s)?
+}
+
+fn pad(n: i64, width: i64) -> str {
+    let s = "$n"
+    while s.len().to_i64() < width {
+        s = "0$s"
+    }
+    s
+}
+
+fn fmt_cents(c: i64) -> str {
+    let neg = c < 0i64
+    let a = if neg { 0i64 - c } else { c }
+    let d = a / 100i64
+    let r = a % 100i64
+    let rs = if r < 10i64 { "0$r" } else { "$r" }
+    let body = "$d.$rs"
+    if neg { "-$body" } else { body }
+}
+
+fn solve(book: str, count: str) needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    let qtyOf: std.Map<str, i64> = std.Map.new()
+    let costOf: std.Map<str, i64> = std.Map.new()
+    let bookKeys: std.Vec<str> = std.Vec.new()
+
+    let bookLines = book.split("\n")
+    let bn = bookLines.len()
+    let i = 1u64
+    while i < bn {
+        let line = bookLines[i].trim()
+        if line.len() > 0u64 {
+            let f = line.split(",")
+            let key = "${f[0]}\t${f[1]}"
+            qtyOf.insert(key.clone(), parse_num(f[2])?)
+            costOf.insert(key.clone(), parse_num(f[3])?)
+            bookKeys.push(key)
+        }
+        i = i + 1u64
+    }
+
+    let countTot: std.Map<str, i64> = std.Map.new()
+    let countKeys: std.Vec<str> = std.Vec.new()
+    let countLines = count.split("\n")
+    let cn = countLines.len()
+    let j = 1u64
+    while j < cn {
+        let line = countLines[j].trim()
+        if line.len() > 0u64 {
+            let f = line.split(",")
+            let key = "${f[0]}\t${f[1]}"
+            let q = parse_num(f[2])?
+            if countTot.contains_str(key) {
+                let prev = countTot.get(key) ?? 0i64
+                countTot.insert(key, prev + q)
+            } else {
+                countTot.insert(key.clone(), q)
+                countKeys.push(key)
+            }
+        }
+        j = j + 1u64
+    }
+
+    let out: std.Vec<str> = std.Vec.new()
+    let net = 0i64
+    let kn = countKeys.len()
+    let k = 0u64
+    while k < kn {
+        let key = countKeys[k]
+        let counted = countTot.get(key) ?? 0i64
+        let pb = key.split("\t")
+        let part = pb[0]
+        let bin = pb[1]
+        if qtyOf.contains_str(key) {
+            let bk = qtyOf.get(key) ?? 0i64
+            let diff = counted - bk
+            if diff != 0i64 {
+                let cost = costOf.get(key) ?? 0i64
+                let value = diff * cost
+                net = net + value
+                let absv = if value < 0i64 { 0i64 - value } else { value }
+                let sk = "${pad(999999999999999999i64 - absv, 18i64)}\t$key\t$part,$bin,$bk,$counted,$diff,${fmt_cents(value)}"
+                out.push(sk)
+            }
+        } else {
+            if counted != 0i64 {
+                let sk = "~\t$key\t$part,$bin,0,$counted,$counted,?"
+                out.push(sk)
+            }
+        }
+        k = k + 1u64
+    }
+
+    let uncounted = 0i64
+    let bkn = bookKeys.len()
+    let m = 0u64
+    while m < bkn {
+        let key = bookKeys[m]
+        if !countTot.contains_str(key) {
+            uncounted = uncounted + 1i64
+        }
+        m = m + 1u64
+    }
+
+    out.sort()
+    let on = out.len()
+    let p = 0u64
+    while p < on {
+        let parts = out[p].split("\t")
+        let line = parts[3]
+        std.sys.Stdio.write_out("$line\n")?
+        p = p + 1u64
+    }
+    std.sys.Stdio.write_out("net ${fmt_cents(net)}\n")?
+    std.sys.Stdio.write_out("uncounted $uncounted\n")?
+}
+
+fn main() needs { std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    let book = std.sys.Fs.read_text("book.csv")?
+    let count = std.sys.Fs.read_text("count.csv")?
+    solve(book, count)?
+}

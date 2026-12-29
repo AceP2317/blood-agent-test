@@ -1,0 +1,82 @@
+namespace app
+
+pub struct Group { level: str, shape: str, count: u64 }
+
+/// The shape of the message `d[from..end]`.
+fn shape_of(d: [u8], from: u64, end: u64) -> str fails { std.Malformed } {
+    let out = std.bytes.Bytes.with_capacity(64)
+    let i: u64 = from
+    let in_digits = false
+    while i < end {
+        let c = d[i]
+        if c >= '0' && c <= '9' {
+            if !in_digits {
+                out.push_byte('#')
+            }
+            in_digits = true
+            i += 1
+        } else {
+            in_digits = false
+            let close = if c == '"' { std.bytes.find_byte(d, i + 1, end, '"') } else { end }
+            if close < end {
+                out.push_str("\"*\"")
+                i = close + 1
+            } else {
+                out.push_byte(c)
+                i += 1
+            }
+        }
+    }
+    out.to_str()?
+}
+
+fn report(d: [u8]) -> str fails { std.Malformed } {
+    let index: Map<str, u64> = Map.new()
+    let groups: Vec<Group> = []
+    let n = d.len()
+    let at: u64 = 0
+    while at < n {
+        let nl = std.bytes.find_byte(d, at, n, '\n')
+        let end = if nl > at && d[nl - 1] == '\r' { nl - 1 } else { nl }
+        let stamp_end = std.bytes.find_byte(d, at, end, ' ')
+        if stamp_end < end {
+            let level_end = std.bytes.find_byte(d, stamp_end + 1, end, ' ')
+            let level = std.bytes.to_str(d[stamp_end + 1..level_end])?
+            if level == "WARN" || level == "ERROR" {
+                let shape = shape_of(d, std.num.min(level_end + 1, end), end)?
+                let key = "$level $shape"
+                if index.lookup(key) is .Some(id) {
+                    groups[id].count += 1
+                } else {
+                    index.insert(key, groups.len())
+                    groups.push(Group { level, shape, count: 1 })
+                }
+            }
+        }
+        at = nl + 1
+    }
+    groups.sort_by { a, b =>
+        match b.count.cmp(a.count) {
+            .Equal => match a.shape.cmp(b.shape) {
+                .Equal => a.level.cmp(b.level),
+                o => o,
+            },
+            o => o,
+        }
+    }
+    let out = ""
+    for i in 0..std.num.min(groups.len(), 5) {
+        let num = "${groups[i].count}"
+        for _ in num.len()..std.num.max(num.len(), 5) {
+            out.push(" ")
+        }
+        out.push("$num ${groups[i].level} ${groups[i].shape}\n")
+    }
+    out
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let data = std.sys.Fs.read("app.log")?
+    std.sys.Stdio.write_out(report(data)?)?
+    0
+}

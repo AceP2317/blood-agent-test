@@ -1,0 +1,76 @@
+namespace app
+
+fn seconds(s: str) -> i64 fails { std.Malformed, std.Overflow } {
+    let halves = std.text.split(s, "T")
+    let date = std.text.split(halves[0], "-")
+    let clock = std.text.split(halves[1], ":")
+    let y: i64 = std.text.parse_i64(date[0])?
+    let m: i64 = std.text.parse_i64(date[1])?
+    let d: i64 = std.text.parse_i64(date[2])?
+    let hh: i64 = std.text.parse_i64(clock[0])?
+    let mm: i64 = std.text.parse_i64(clock[1])?
+    let ss: i64 = std.text.parse_i64(clock[2])?
+    // Count years from March, so that a leap day is the last day of its year.
+    if m <= 2 {
+        y = y - 1
+        m = m + 12
+    }
+    let days: i64 = 365 * y + y / 4 - y / 100 + y / 400 + (153 * (m - 3) + 2) / 5 + d
+    days * 86400 + hh * 3600 + mm * 60 + ss
+}
+
+fn main() -> () needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    let text = std.sys.Fs.read_text("service.log")?
+    let keys: Vec<str> = []
+    for line in std.text.split(text, "\n") {
+        let parts = std.text.split(std.text.trim(line), " ")
+        if parts.len() >= 3 && parts[1] == "ERROR" {
+            keys.push("${parts[2]} ${parts[0]}")
+        }
+    }
+    keys.sort()
+    let names: Vec<str> = []
+    let stamps: Vec<str> = []
+    let times: Vec<i64> = []
+    for key in keys {
+        let parts = std.text.split(key, " ")
+        names.push(parts[0].clone())
+        stamps.push(parts[1].clone())
+        times.push(seconds(parts[1])?)
+    }
+    let results: Vec<str> = []
+    let n: u64 = names.len()
+    let i: u64 = 0
+    while i < n {
+        let left: u64 = i
+        let right: u64 = i
+        let best: u64 = 0
+        let start: u64 = i
+        while right < n && names[right] == names[i] {
+            while times[right] - times[left] >= 60 {
+                left = left + 1
+            }
+            if right - left + 1 > best {
+                best = right - left + 1
+                start = left
+            }
+            right = right + 1
+        }
+        if best >= 3 {
+            // A smaller rank sorts first, and every rank has the same width.
+            let rank: u64 = 1900000000 - best
+            results.push("${rank} ${names[i]} ${best} ${stamps[start]}")
+        }
+        i = right
+    }
+    results.sort()
+    let out: Vec<str> = []
+    for r in results {
+        let parts = std.text.split(r, " ")
+        out.push("${parts[1]} ${parts[2]} ${parts[3]}\n")
+    }
+    if out.len() == 0 {
+        out.push("no bursts\n")
+    }
+    std.sys.Stdio.write_out(std.text.join(out, ""))?
+}

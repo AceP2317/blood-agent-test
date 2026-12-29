@@ -1,0 +1,107 @@
+namespace app
+
+/// The open lines of one vendor. `total` is exact, in ten-thousandths.
+pub struct Spend {
+    pub vendor: str
+    pub lines: u64
+    pub total: std.bigint.BigInt
+}
+
+/// A decimal with up to four places, as a whole number of ten-thousandths.
+priv fn parse_price(s: str) -> std.bigint.BigInt fails { std.Malformed } {
+    let parts = s.split(".")
+    let digits: str = parts[0].clone()
+    let places: u64 = 0
+    if parts.len() > 1 {
+        digits.push(parts[1])
+        places = parts[1].len()
+    }
+    while places < 4 {
+        digits.push("0")
+        places += 1
+    }
+    std.bigint.BigInt.parse(digits)?
+}
+
+/// Ten-thousandths as text with two decimal places; half a cent rounds up.
+priv fn money(total: std.bigint.BigInt) -> str fails { std.DivByZero } {
+    let hundred = std.bigint.BigInt.from_u64(100)
+    let shifted = total.add(std.bigint.BigInt.from_u64(50))
+    let below = shifted.is_neg()
+    // Division truncates, so a negative value is moved to the next cent down first.
+    let size = if below { shifted.neg().add(std.bigint.BigInt.from_u64(99)) } else { shifted.clone() }
+    let cents: str = size.div(hundred)?.to_str()
+    while cents.len() < 3 {
+        cents = "0${cents}"
+    }
+    let cut: u64 = cents.len() - 2
+    let whole: str = cents[0..cut].clone()
+    let rest: str = cents[cut..].clone()
+    let sign: str = if below { "-" } else { "" }
+    "${sign}${whole}.${rest}"
+}
+
+priv fn report(text: str) -> str fails { std.Malformed, std.DivByZero } {
+    let index: Map<str, u64> = Map.new()
+    let spends: Vec<Spend> = []
+    let count: u64 = 0
+    let sum = std.bigint.BigInt.zero()
+    let in_header = true
+    for raw in text.lines() {
+        let line = raw.trim()
+        if line.is_empty() { continue }
+        if in_header {
+            in_header = false
+            continue
+        }
+        let fields = line.split(",")
+        if fields[5].trim() != "open" { continue }
+        let vendor = fields[2].trim()
+        let qty = std.bigint.BigInt.parse(fields[3].trim())?
+        let value = qty.mul(parse_price(fields[4].trim())?)
+        count += 1
+        sum = sum.add(value)
+        if index.lookup(vendor) is .Some(at) {
+            spends[at].lines += 1
+            spends[at].total = spends[at].total.add(value)
+        } else {
+            index.insert(vendor.clone(), spends.len())
+            spends.push(Spend { vendor: vendor.clone(), lines: 1, total: value.clone() })
+        }
+    }
+    spends.sort_by { a, b =>
+        match b.total.cmp(a.total) {
+            .Equal => a.vendor.cmp(b.vendor),
+            o => o,
+        }
+    }
+    let out: str = ""
+    for s in spends {
+        let total = money(s.total)?
+        out.push("${s.vendor},${s.lines},${total}\n")
+    }
+    let total = money(sum)?
+    out.push("TOTAL,${count},${total}\n")
+    out
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    try {
+        let text = std.sys.Fs.read_text("lines.csv")?
+        std.sys.Stdio.write_out(report(text)?)?
+        0
+    } catch {
+        std.sys.IoError { path, .. } => {
+            std.sys.Stdio.eprintln("I/O error: $path")
+            1
+        },
+        std.Malformed { .. } => {
+            std.sys.Stdio.eprintln("malformed input")
+            1
+        },
+        std.DivByZero { .. } => {
+            std.sys.Stdio.eprintln("division by zero")
+            1
+        },
+    }
+}

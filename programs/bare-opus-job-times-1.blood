@@ -1,0 +1,93 @@
+namespace app
+
+struct Run {
+    job: u64,
+    start: i64,
+}
+
+struct Stats {
+    started: i64,
+    finished: i64,
+    failed: i64,
+    longest: i64,
+}
+
+fn num(s: str) -> i64 {
+    let n: i64 = 0
+    for b in std.bytes.of_str(s) {
+        n = n * 10 + b.to_i64() - 48
+    }
+    return n
+}
+
+// Days since 1970-01-01 in the Gregorian calendar.
+fn days(year: i64, month: i64, day: i64) -> i64 {
+    let y: i64 = year
+    let m: i64 = month - 3
+    if month <= 2 {
+        y = year - 1
+        m = month + 9
+    }
+    return 365 * y + y / 4 - y / 100 + y / 400 + (153 * m + 2) / 5 + day - 719469
+}
+
+fn seconds(date: str, time: str) -> i64 {
+    let d = date.split("-")
+    let t = time.split(":")
+    return days(num(d[0]), num(d[1]), num(d[2])) * 86400 + num(t[0]) * 3600 + num(t[1]) * 60 + num(t[2])
+}
+
+fn main() needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.NotFound } {
+    let text = std.sys.Fs.read_text("jobs.log")?
+    let index: Map<str, u64> = Map.new()
+    let names: Vec<str> = []
+    let stats: Vec<Stats> = []
+    let open: Map<str, Run> = Map.new()
+    let stray: i64 = 0
+    for raw in text.split("\n") {
+        let line = raw.trim()
+        let parts = line.split(" ")
+        if parts.len() >= 5 && parts[2] == "START" && parts[4].starts_with("id=") {
+            if !index.contains(parts[3]) {
+                index.insert(parts[3].clone(), names.len())
+                names.push(parts[3].clone())
+                stats.push(Stats { started: 0, finished: 0, failed: 0, longest: 0 })
+            }
+            let i: u64 = index.get(parts[3])?
+            stats[i].started = stats[i].started + 1
+            open.insert(parts[4].clone(), Run { job: i, start: seconds(parts[0], parts[1]) })
+        } else if parts.len() >= 5 && parts[2] == "END" && parts[3].starts_with("id=") {
+            match open.remove(parts[3]) {
+                Some(run) => {
+                    let i = run.job
+                    let length = seconds(parts[0], parts[1]) - run.start
+                    stats[i].finished = stats[i].finished + 1
+                    if parts[4] == "status=fail" {
+                        stats[i].failed = stats[i].failed + 1
+                    }
+                    if length > stats[i].longest {
+                        stats[i].longest = length
+                    }
+                }
+                None => {
+                    stray = stray + 1
+                }
+            }
+        }
+    }
+    names.sort()
+    let out: str = "".clone()
+    for name in names {
+        let i: u64 = index.get(name)?
+        let finished = stats[i].finished
+        let failed = stats[i].failed
+        let unfinished = stats[i].started - finished
+        let longest: str = "-".clone()
+        if finished > 0 {
+            longest = "${stats[i].longest}"
+        }
+        out.push("${name} finished=${finished} failed=${failed} longest=${longest} unfinished=${unfinished}\n")
+    }
+    out.push("stray ends: ${stray}\n")
+    std.sys.Stdio.write_out(out)?
+}

@@ -1,0 +1,106 @@
+namespace app
+
+struct Left {
+    po: str
+    line: i64
+    qty: i64
+}
+
+fn money(cents: i64) -> str {
+    let sign = ""
+    let c = cents
+    if c < 0 {
+        sign = "-"
+        c = 0 - c
+    }
+    let whole = c / 100
+    let tens = (c % 100) / 10
+    let ones = c % 10
+    "${sign}${whole}.${tens}${ones}"
+}
+
+fn main() needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    let receipts = std.sys.Fs.read_text("receipts.csv")?
+    let invoices = std.sys.Fs.read_text("invoices.csv")?
+    let index: Map<str, u64> = Map.new()
+    let rows: Vec<Left> = []
+    let first = true
+    for raw in receipts.lines() {
+        let row = raw.trim()
+        if first {
+            first = false
+            continue
+        }
+        if row.len() == 0 {
+            continue
+        }
+        let parts = row.split(",")
+        let po = parts[0]
+        let line = parts[1].parse_i64()?
+        let qty = parts[2].parse_i64()?
+        let key = "${po},${line}"
+        let i = index.get(key) ?? rows.len()
+        if i < rows.len() {
+            rows[i].qty = rows[i].qty + qty
+        } else {
+            index.insert(key, i)
+            rows.push(Left { po: po.clone(), line: line, qty: qty })
+        }
+    }
+
+    let out: Vec<str> = []
+    let counts: Vec<i64> = [0, 0, 0]
+    let sums: Vec<i64> = [0, 0, 0]
+    first = true
+    for raw in invoices.lines() {
+        let row = raw.trim()
+        if first {
+            first = false
+            continue
+        }
+        if row.len() == 0 {
+            continue
+        }
+        let parts = row.split(",")
+        let name = parts[0]
+        let po = parts[1]
+        let line = parts[2].parse_i64()?
+        let qty = parts[3].parse_i64()?
+        let amount = parts[4].parse_i64()?
+        let kind: u64 = 2
+        let status = "no receipt"
+        let i = index.get("${po},${line}") ?? rows.len()
+        if i < rows.len() {
+            let have = rows[i].qty
+            if have >= qty {
+                kind = 0
+                status = "matched"
+                rows[i].qty = have - qty
+            } else if have > 0 {
+                let missing = qty - have
+                kind = 1
+                status = "short ${missing}"
+                rows[i].qty = 0
+            }
+        }
+        counts[kind] = counts[kind] + 1
+        sums[kind] = sums[kind] + amount
+        out.push("${name}: ${status}\n")
+    }
+
+    let labels: Vec<str> = ["matched", "short", "no receipt"]
+    for k in 0..3 {
+        let label = labels[k]
+        let count = counts[k]
+        let amount = money(sums[k])
+        out.push("${label} ${count} ${amount}\n")
+    }
+
+    rows.sort_by(|a, b| if a.po == b.po { a.line.cmp(b.line) } else { a.po.cmp(b.po) })
+    for r in rows {
+        if r.qty > 0 {
+            out.push("left ${r.po} ${r.line} ${r.qty}\n")
+        }
+    }
+    std.sys.Stdio.write_out(std.text.join(out, ""))?
+}

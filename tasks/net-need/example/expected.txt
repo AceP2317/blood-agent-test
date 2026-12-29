@@ -1,0 +1,6 @@
+BOLT gross 46 stock 40 net 6
+CART gross 3 stock 1 net 2
+FRAME gross 2 stock 2 net 0
+LABEL gross 7 stock 0 net 7
+TIRE gross 6 stock 0 net 6
+WHEEL gross 9 stock 3 net 6

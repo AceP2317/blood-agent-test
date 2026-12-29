@@ -1,0 +1,157 @@
+namespace app
+
+struct Run {
+    name: str,
+    start: i64,
+}
+
+struct Stat {
+    finished: i64,
+    failed: i64,
+    longest: i64,
+    unfinished: i64,
+    running: i64,
+}
+
+fn is_sep(c: u8) -> bool {
+    c == 32 || c == 9 || c == 13
+}
+
+// Splits a line into its whitespace-separated fields.
+fn fields(line: str) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    let n: u64 = line.len()
+    let i: u64 = 0
+    while i < n {
+        while i < n && is_sep(line.byte(i)) {
+            i = i + 1
+        }
+        let start: u64 = i
+        while i < n && !is_sep(line.byte(i)) {
+            i = i + 1
+        }
+        if i > start {
+            out.push(line[start..i].clone())
+        }
+    }
+    out
+}
+
+// Every maximal run of decimal digits in s, as a number, in order.
+fn nums(s: str) -> Vec<i64> {
+    let out: Vec<i64> = Vec.new()
+    let n: u64 = s.len()
+    let i: u64 = 0
+    let cur: i64 = 0
+    let inside: bool = false
+    while i < n {
+        let c: u8 = s.byte(i)
+        if c >= 48 && c <= 57 {
+            cur = cur * 10 + (c.to_i64() - 48)
+            inside = true
+        } else {
+            if inside {
+                out.push(cur)
+            }
+            cur = 0
+            inside = false
+        }
+        i = i + 1
+    }
+    if inside {
+        out.push(cur)
+    }
+    out
+}
+
+// Days from 1970-01-01 to the given civil date (proleptic Gregorian).
+fn days_from_civil(y0: i64, m: i64, d: i64) -> i64 {
+    let y: i64 = if m <= 2 { y0 - 1 } else { y0 }
+    let era: i64 = y / 400
+    let yoe: i64 = y - era * 400
+    let mp: i64 = (m + 9) % 12
+    let doy: i64 = (153 * mp + 2) / 5 + d - 1
+    let doe: i64 = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    era * 146097 + doe - 719468
+}
+
+// Seconds from the epoch for "YYYY-MM-DD" and "HH:MM:SS".
+fn stamp(date: str, time: str) -> i64 {
+    let d = nums(date)
+    let t = nums(time)
+    days_from_civil(d[0], d[1], d[2]) * 86400 + t[0] * 3600 + t[1] * 60 + t[2]
+}
+
+fn fresh() -> Stat {
+    Stat { finished: 0, failed: 0, longest: 0, unfinished: 0, running: 0 }
+}
+
+fn solve(text: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let runs: std.Map<i64, Run> = std.Map.new()
+    let stats: std.Map<str, Stat> = std.Map.new()
+    let names: Vec<str> = Vec.new()
+    let stray: i64 = 0
+
+    for line in text.lines() {
+        let f = fields(line)
+        if f.len() >= 5 && f[2] == "START" && f[4].starts_with("id=") {
+            let name: str = f[3].clone()
+            let id = nums(f[4])[0]
+            let start = stamp(f[0], f[1])
+
+            if !stats.contains_str(name) {
+                names.push(name.clone())
+                stats.insert(name.clone(), fresh())
+            }
+
+            // An id still in use means that earlier run never finished.
+            if runs.contains(id) {
+                let old = runs.get(id) ?? Run { name: name.clone(), start: 0 }
+                let ost = stats.get(old.name) ?? fresh()
+                ost.unfinished = ost.unfinished + 1
+                ost.running = ost.running - 1
+                stats.insert(old.name, ost)
+            }
+
+            runs.insert(id, Run { name: name.clone(), start: start })
+            let st = stats.get(name) ?? fresh()
+            st.running = st.running + 1
+            stats.insert(name, st)
+        } else if f.len() >= 5 && f[2] == "END" && f[3].starts_with("id=") && f[4].starts_with("status=") {
+            let id = nums(f[3])[0]
+            if runs.contains(id) {
+                let r = runs.get(id) ?? Run { name: "", start: 0 }
+                runs.remove(id)
+                let dur = stamp(f[0], f[1]) - r.start
+                let st = stats.get(r.name) ?? fresh()
+                st.finished = st.finished + 1
+                if f[4] == "status=fail" {
+                    st.failed = st.failed + 1
+                }
+                if st.finished == 1 || dur > st.longest {
+                    st.longest = dur
+                }
+                st.running = st.running - 1
+                stats.insert(r.name, st)
+            } else {
+                stray = stray + 1
+            }
+        }
+    }
+
+    names.sort()
+    for name in names {
+        let st = stats.get(name) ?? fresh()
+        let unf: i64 = st.unfinished + st.running
+        let fin: i64 = st.finished
+        let failed: i64 = st.failed
+        let longest: str = if fin == 0 { "-" } else { "${st.longest}" }
+        std.sys.Stdio.write_out("${name} finished=${fin} failed=${failed} longest=${longest} unfinished=${unf}\n")?
+    }
+    std.sys.Stdio.write_out("stray ends: ${stray}\n")?
+}
+
+fn main() needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let text = std.sys.Fs.read_text("jobs.log")?
+    solve(text)?
+}

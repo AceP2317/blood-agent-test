@@ -1,0 +1,107 @@
+namespace app
+
+// Days since 1970-01-01 for a proleptic Gregorian date.
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let yy = if m <= 2 { y - 1 } else { y }
+    let era = yy / 400
+    let yoe = yy - era * 400
+    let mp = if m > 2 { m - 3 } else { m + 9 }
+    let doy = (153 * mp + 2) / 5 + d - 1
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    era * 146097 + doe - 719468
+}
+
+fn num(s: str) -> i64 {
+    std.num.parse_i64(s) ?? 0
+}
+
+// "YYYY-MM-DDTHH:MM:SS" -> seconds since the epoch.
+fn epoch(ts: str) -> i64 {
+    let dt = ts.split("T")
+    let ymd = dt[0].split("-")
+    let hms = dt[1].split(":")
+    let days = days_from_civil(num(ymd[0]), num(ymd[1]), num(ymd[2]))
+    days * 86400 + num(hms[0]) * 3600 + num(hms[1]) * 60 + num(hms[2])
+}
+
+// Zero-padded 8-digit decimal form of a non-negative number.
+fn pad8(n: u64) -> str {
+    let r = ""
+    let x: u64 = n
+    let k: u64 = 0
+    while k < 8 {
+        let d = x % 10
+        r = "${d}${r}"
+        x = x / 10
+        k = k + 1
+    }
+    r
+}
+
+fn main() needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let text = std.sys.Fs.read_text("service.log")?
+
+    // Keep only ERROR entries as "service timestamp". Sorting these puts each
+    // service in one contiguous run, in time order within the run.
+    let keys: Vec<str> = Vec.new()
+    for line in text.lines() {
+        let p = line.trim().split(" ")
+        if p.len() >= 3 && p[1] == "ERROR" {
+            keys.push("${p[2]} ${p[0]}")
+        }
+    }
+    keys.sort()
+
+    let svcs: Vec<str> = Vec.new()
+    let tss: Vec<str> = Vec.new()
+    let es: Vec<i64> = Vec.new()
+    for key in keys {
+        let p = key.split(" ")
+        svcs.push(p[0].clone())
+        tss.push(p[1].clone())
+        es.push(epoch(p[1]))
+    }
+
+    // Each record: "<pad of 10000000-count> <service> <count> <start>".
+    // Sorting these gives count descending, then service ascending.
+    let results: Vec<str> = Vec.new()
+    let n: u64 = svcs.len()
+    let gs: u64 = 0
+    while gs < n {
+        let ge: u64 = gs
+        while ge < n && svcs[ge] == svcs[gs] {
+            ge = ge + 1
+        }
+        // Two pointers over the run: for each start i, j is the first
+        // index whose time is 60 or more seconds after es[i].
+        let best: u64 = 0
+        let best_start: u64 = gs
+        let j: u64 = gs
+        let i: u64 = gs
+        while i < ge {
+            while j < ge && es[j] - es[i] < 60 {
+                j = j + 1
+            }
+            let cnt: u64 = j - i
+            if cnt > best {
+                best = cnt
+                best_start = i
+            }
+            i = i + 1
+        }
+        if best >= 3 {
+            results.push("${pad8(10000000 - best)} ${svcs[gs]} ${best} ${tss[best_start]}")
+        }
+        gs = ge
+    }
+
+    if results.len() == 0 {
+        std.sys.Stdio.write_out("no bursts\n")?
+    } else {
+        results.sort()
+        for r in results {
+            let p = r.split(" ")
+            std.sys.Stdio.write_out("${p[1]} ${p[2]} ${p[3]}\n")?
+        }
+    }
+}

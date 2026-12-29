@@ -1,0 +1,102 @@
+namespace app
+
+struct Part {
+    name: str,
+    desc: str,
+    hand: i64,
+    used: i64,
+}
+
+// Orders a/b against c/d exactly, without multiplying (so without overflow).
+fn less(a: i64, b: i64, c: i64, d: i64) -> bool {
+    let q = a / b
+    let s = c / d
+    if q != s {
+        return q < s
+    }
+    let r = a % b
+    let t = c % d
+    if t == 0 {
+        return false
+    }
+    if r == 0 {
+        return true
+    }
+    return less(d, t, b, r)
+}
+
+// r * 10 / b for 0 <= r < b, by adding r ten times so that nothing overflows.
+fn tenths(r: i64, b: i64) -> i64 {
+    let digit: i64 = 0
+    let rest: i64 = 0
+    let i: i64 = 0
+    while i < 10 {
+        if rest >= b - r {
+            rest = rest - (b - r)
+            digit = digit + 1
+        } else {
+            rest = rest + r
+        }
+        i = i + 1
+    }
+    return digit
+}
+
+// The text of a description field, without its wrapping quotes.
+fn plain(s: str) -> str {
+    if s.len() >= 2 && s.starts_with("\"") {
+        let inner = s[1..s.len() - 1].clone()
+        let text = inner.replace("\"\"", "\"")
+        return text.clone()
+    }
+    return s.clone()
+}
+
+fn main() -> () needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.NotFound, std.Overflow } {
+    let text = std.sys.Fs.read_text("stock.csv")?
+    let parts: Vec<Part> = Vec.new()
+    let total: u64 = 0
+    let first: bool = true
+    for raw in text.split("\n") {
+        let line = raw.replace("\r", "")
+        if first {
+            first = false
+            continue
+        }
+        if line.len() == 0 {
+            continue
+        }
+        total = total + 1
+        let a = line.find(",")?
+        let c = line.rfind(",")?
+        let head = line[0..c]
+        let b = head.rfind(",")?
+        let hand = line[b + 1..c].parse_i64()?
+        let used = line[c + 1..line.len()].parse_i64()?
+        if hand < 0 {
+            hand = 0
+        }
+        if used > 0 && hand / used < 10 {
+            let field = line[a + 1..b].clone()
+            let desc = plain(field)
+            parts.push(Part { name: line[0..a].clone(), desc: desc, hand: hand, used: used })
+        }
+    }
+    parts.sort_by(|x, y| {
+        if less(x.hand, x.used, y.hand, y.used) {
+            std.Ordering.Less
+        } else if less(y.hand, y.used, x.hand, x.used) {
+            std.Ordering.Greater
+        } else {
+            x.name.cmp(y.name)
+        }
+    })
+    let out: Vec<str> = Vec.new()
+    for p in parts {
+        let whole = p.hand / p.used
+        let tenth = tenths(p.hand % p.used, p.used)
+        out.push("${p.name}|${p.desc}|${whole}.${tenth}\n")
+    }
+    out.push("${parts.len()} of ${total} parts under 10 days\n")
+    std.sys.Stdio.write_out(std.text.join(out, ""))?
+}

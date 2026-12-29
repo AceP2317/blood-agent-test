@@ -1,0 +1,115 @@
+namespace app
+
+struct Row {
+    vendor: str,
+    lines: i64,
+    total: std.bigint.BigInt,
+}
+
+fn big(s: str) -> std.bigint.BigInt fails { std.Malformed } {
+    return std.bigint.BigInt.parse(s)?
+}
+
+// Price as an exact integer in units of 1/10000.
+fn scaled_price(p: str) -> std.bigint.BigInt fails { std.Malformed } {
+    let parts = p.split(".")
+    let ip = parts[0].trim()
+    let fp = ""
+    if parts.len() > 1 {
+        fp = parts[1].trim()
+    }
+    while fp.len() < 4 {
+        fp = "${fp}0"
+    }
+    if ip.len() == 0 {
+        return big("0${fp}")?
+    }
+    return big("${ip}${fp}")?
+}
+
+// Rounds an amount in units of 1/10000 to whole cents, half up.
+fn to_cents(v: std.bigint.BigInt) -> std.bigint.BigInt fails { std.Malformed, std.DivByZero } {
+    let fifty = big("50")?
+    let hundred = big("100")?
+    return v.add(fifty).div(hundred)?
+}
+
+// Formats an amount in units of 1/10000 as a decimal with two places.
+fn fmt_money(v: std.bigint.BigInt) -> str fails { std.Malformed, std.DivByZero } {
+    let hundred = big("100")?
+    let ten = big("10")?
+    let c = to_cents(v)?
+    let ip = c.div(hundred)?
+    let fp = c.rem(hundred)?
+    let fs = "${fp}"
+    if fp < ten {
+        fs = "0${fs}"
+    }
+    return "${ip}.${fs}"
+}
+
+// Takes the raw lines of the file (header included, blanks allowed).
+fn solve(lines: std.Vec<str>) needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.DivByZero, std.NotFound } {
+    let totals: std.Map<str, std.bigint.BigInt> = std.Map.new()
+    let counts: std.Map<str, i64> = std.Map.new()
+    let grand = big("0")?
+    let grand_lines: i64 = 0
+    let header_seen = false
+
+    for raw in lines {
+        let line = raw.trim()
+        if line.len() == 0 {
+            continue
+        }
+        if !header_seen {
+            header_seen = true
+            continue
+        }
+        let f = line.split(",")
+        if f.len() < 6 {
+            continue
+        }
+        let status = f[5].trim()
+        if status != "open" {
+            continue
+        }
+        let vendor = f[2].trim()
+        let qty = big(f[3].trim())?
+        let price = scaled_price(f[4].trim())?
+        let value = qty.mul(price)
+
+        grand = grand.add(value)
+        grand_lines = grand_lines + 1
+        if counts.contains(vendor) {
+            let n = counts.get(vendor)?
+            counts.insert(vendor.clone(), n + 1)
+            let t = totals.get(vendor)?
+            totals.insert(vendor.clone(), t.add(value))
+        } else {
+            counts.insert(vendor.clone(), 1)
+            totals.insert(vendor.clone(), value)
+        }
+    }
+
+    let rows: std.Vec<Row> = std.Vec.new()
+    for k in totals.keys() {
+        let kk = k.clone()
+        rows.push(Row { vendor: kk, lines: counts.get(k)?, total: totals.get(k)? })
+    }
+    rows.sort_by(|a, b| b.total.cmp(a.total).then(a.vendor.cmp(b.vendor)))
+
+    for r in rows {
+        let money = fmt_money(r.total)?
+        let ln = r.lines
+        std.sys.Stdio.write_out("${r.vendor},${ln},${money}\n")?
+    }
+    let gl = grand_lines
+    let gm = fmt_money(grand)?
+    std.sys.Stdio.write_out("TOTAL,${gl},${gm}\n")?
+}
+
+fn main() needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.DivByZero, std.NotFound } {
+    let text = std.sys.Fs.read_text("lines.csv")?
+    let lines: std.Vec<str> = text.split("\n")
+    solve(lines)?
+}

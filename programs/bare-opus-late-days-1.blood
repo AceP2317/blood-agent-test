@@ -1,0 +1,82 @@
+namespace app
+
+// Day count for a proleptic Gregorian date; only differences are meaningful.
+fn day_number(y0: i64, m0: i64, d: i64) -> i64 {
+    let y = y0
+    let m = m0 - 3
+    if m < 0 {
+        m = m + 12
+        y = y - 1
+    }
+    y * 365 + y / 4 - y / 100 + y / 400 + (m * 153 + 2) / 5 + d
+}
+
+fn pad(n: u64, width: u64) -> str {
+    let s = "${n}"
+    while s.len() < width {
+        s = "0${s}"
+    }
+    s
+}
+
+fn main() -> () needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    let text = std.sys.Fs.read_text("receipts.csv")?
+    // One slot per month, indexed by year * 12 + month - 1.
+    let received: Vec<i64> = Vec.new()
+    let late: Vec<i64> = Vec.new()
+    let worst: Vec<i64> = Vec.new()
+    let open: Vec<i64> = Vec.new()
+    let i: u64 = 0
+    while i < 120000 {
+        received.push(0)
+        late.push(0)
+        worst.push(0)
+        open.push(0)
+        i = i + 1
+    }
+    let first = true
+    for raw in text.split("\n") {
+        let line = raw.trim()
+        if first {
+            first = false
+            continue
+        }
+        if line.len() == 0 {
+            continue
+        }
+        let f = line.split(",")
+        let p = f[2].trim().split("-")
+        let py = p[0].parse_i64()?
+        let pm = p[1].parse_i64()?
+        let pd = p[2].parse_i64()?
+        let k = (py * 12 + pm - 1).to_u64()
+        let r = f[3].trim()
+        if r.len() == 0 {
+            open[k] = open[k] + 1
+        } else {
+            let q = r.split("-")
+            let days = day_number(q[0].parse_i64()?, q[1].parse_i64()?, q[2].parse_i64()?) - day_number(py, pm, pd)
+            received[k] = received[k] + 1
+            if days > 0 {
+                late[k] = late[k] + 1
+                if days > worst[k] {
+                    worst[k] = days
+                }
+            }
+        }
+    }
+    let k: u64 = 0
+    while k < 120000 {
+        let r = received[k]
+        if r + open[k] > 0 {
+            let pct = "-"
+            if r > 0 {
+                let tenths = ((r - late[k]) * 2000 + r) / (r * 2)
+                pct = "${tenths / 10}.${tenths % 10}"
+            }
+            let ym = "${pad(k / 12, 4)}-${pad(k % 12 + 1, 2)}"
+            std.sys.Stdio.write_out("${ym} received=${r} late=${late[k]} ontime=${pct} worst=${worst[k]} open=${open[k]}\n")?
+        }
+        k = k + 1
+    }
+}

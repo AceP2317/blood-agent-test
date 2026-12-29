@@ -1,0 +1,116 @@
+namespace app
+
+/// One ERROR entry: its service, its time in seconds, and its time as written.
+priv struct Entry { service: str, secs: i64, stamp: str }
+
+/// The worst burst of one service.
+priv struct Burst { service: str, count: u64, start: str }
+
+const WINDOW: i64 = 60
+const SMALLEST: u64 = 3
+
+/// Days from 0000-03-01 to a date of the Gregorian calendar.
+priv fn day_number(year: i64, month: i64, day: i64) -> i64 {
+    let y = if month <= 2 { year - 1 } else { year }
+    let m = if month <= 2 { month + 9 } else { month - 3 }
+    y * 365 + y / 4 - y / 100 + y / 400 + (m * 153 + 2) / 5 + day - 1
+}
+
+priv fn digits(s: str, from: u64, to: u64) -> i64 {
+    let n: i64 = 0
+    for i in from..to {
+        n = n * 10 + (s.byte(i) - '0').to_i64()
+    }
+    n
+}
+
+/// Seconds for a `YYYY-MM-DDTHH:MM:SS` time.
+priv fn seconds(t: str) -> i64 {
+    let days = day_number(digits(t, 0, 4), digits(t, 5, 7), digits(t, 8, 10))
+    days * 86400 + digits(t, 11, 13) * 3600 + digits(t, 14, 16) * 60 + digits(t, 17, 19)
+}
+
+priv fn errors(text: str) -> Vec<Entry> {
+    let out: Vec<Entry> = []
+    for raw in text.split("\n") {
+        let line = raw.trim()
+        let level_at = line.find(" ") ?? line.len()
+        if level_at == 19 {
+            let service_at = line.find_from(" ", 20) ?? line.len()
+            if service_at < line.len() && line[20..service_at] == "ERROR" {
+                let from = service_at + 1
+                let to = line.find_from(" ", from) ?? line.len()
+                let stamp = line[0..19].clone()
+                let secs = seconds(stamp)
+                out.push(Entry { service: line[from..to].clone(), secs, stamp })
+            }
+        }
+    }
+    out
+}
+
+/// The worst burst of each service that has one of `SMALLEST` or more, in output order.
+priv fn worst(entries: Vec<Entry>) -> Vec<Burst> {
+    let out: Vec<Burst> = []
+    let n = entries.len()
+    let first: u64 = 0
+    while first < n {
+        let lo = first
+        let hi = first
+        let best: u64 = 0
+        let best_at = first
+        while hi < n && entries[hi].service == entries[first].service {
+            while entries[hi].secs - entries[lo].secs >= WINDOW {
+                lo += 1
+            }
+            if hi - lo + 1 > best {
+                best = hi - lo + 1
+                best_at = lo
+            }
+            hi += 1
+        }
+        if best >= SMALLEST {
+            out.push(Burst {
+                service: entries[first].service.clone(),
+                count: best,
+                start: entries[best_at].stamp.clone(),
+            })
+        }
+        first = hi
+    }
+    out.sort_by { a, b =>
+        match b.count.cmp(a.count) {
+            .Equal => a.service.cmp(b.service),
+            o => o,
+        }
+    }
+    out
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    try {
+        let text = std.text.from_utf8_lossy(std.sys.Fs.read("service.log")?)
+        let entries = errors(text)
+        entries.sort_by { a, b =>
+            match a.service.cmp(b.service) {
+                .Equal => a.secs.cmp(b.secs),
+                o => o,
+            }
+        }
+        let bursts = worst(entries)
+        let out = ""
+        for b in bursts {
+            out.push("${b.service} ${b.count} ${b.start}\n")
+        }
+        if bursts.is_empty() {
+            out.push("no bursts\n")
+        }
+        std.sys.Stdio.write_out(out)?
+        0
+    } catch {
+        std.sys.IoError { path, .. } => {
+            std.sys.Stdio.eprintln("I/O error: $path")
+            1
+        },
+    }
+}

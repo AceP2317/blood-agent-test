@@ -1,0 +1,6 @@
+K500|motor|0.0
+K300|seal|2.5
+K400|"short" screw|2.5
+K700|spring|2.5
+K200|plate, 3" wide|9.9
+5 of 7 parts under 10 days

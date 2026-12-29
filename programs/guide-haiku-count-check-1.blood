@@ -1,0 +1,147 @@
+namespace app
+
+/// What the book says is in one bin.
+priv struct Stock { qty: i64, cost: i64 }
+
+/// A part and bin pair, as it first appears in count.csv.
+priv struct Pair { part: str, bin: str }
+
+/// The counted totals, plus the pairs in the order they were first seen.
+priv struct Tally { totals: Map<str, i64>, order: Vec<Pair> }
+
+/// One line of the report.
+priv struct Row {
+    part: str,
+    bin: str,
+    book: i64,
+    counted: i64,
+    diff: i64,
+    known: bool,
+    value: i64,
+    mag: i64,
+}
+
+/// Cents as dollars with exactly two decimals, such as `-0.05` or `12.50`.
+priv fn money(c: i64) -> str {
+    let a = if c < 0 { 0 - c } else { c }
+    let d = a / 100
+    let r = a % 100
+    let frac = if r < 10 { "0${r}" } else { "${r}" }
+    let sign = if c < 0 { "-" } else { "" }
+    "$sign${d}.$frac"
+}
+
+/// Reads book.csv. Line 0 is the header; blank lines are skipped.
+priv fn load_book(text: str) -> Map<str, Stock> fails { std.Malformed, std.Overflow } {
+    let book: Map<str, Stock> = Map.new()
+    let lines = text.lines()
+    for i in 0..lines.len() {
+        let l = lines[i].trim()
+        if i > 0 && !l.is_empty() {
+            let f = l.split(",")
+            let part = f[0].trim()
+            let bin = f[1].trim()
+            let qty = std.num.parse_i64(f[2].trim())?
+            let cost = std.num.parse_i64(f[3].trim())?
+            let key = "${part},${bin}"
+            book.insert(key, Stock { qty, cost })
+        }
+    }
+    book
+}
+
+/// Sums count.csv per part and bin, and keeps each pair once in first-seen order.
+priv fn tally(text: str) -> Tally fails { std.Malformed, std.Overflow } {
+    let totals: Map<str, i64> = Map.new()
+    let order: Vec<Pair> = []
+    let lines = text.lines()
+    for i in 0..lines.len() {
+        let l = lines[i].trim()
+        if i > 0 && !l.is_empty() {
+            let f = l.split(",")
+            let part = f[0].trim()
+            let bin = f[1].trim()
+            let qty = std.num.parse_i64(f[2].trim())?
+            let key = "${part},${bin}"
+            let seen = totals.contains(key)
+            let old = totals.lookup(key) ?? 0
+            totals.insert(key, old + qty)
+            if !seen {
+                order.push(Pair { part, bin })
+            }
+        }
+    }
+    Tally { totals, order }
+}
+
+/// Compares the counts with the book and writes the report.
+priv fn report(book: Map<str, Stock>, t: Tally) -> str {
+    let known: Vec<Row> = []
+    let unknown: Vec<Row> = []
+    let matched: i64 = 0
+    for p in t.order {
+        let key = "${p.part},${p.bin}"
+        let counted = t.totals.lookup(key) ?? 0
+        let stock = book.lookup(key)
+        let book_qty = match stock {
+            .Some(s) => s.qty,
+            .None => 0,
+        }
+        let cost = match stock {
+            .Some(s) => s.cost,
+            .None => 0,
+        }
+        let in_book = book.contains(key)
+        if in_book {
+            matched += 1
+        }
+        let diff = counted - book_qty
+        if diff != 0 {
+            let value = diff * cost
+            let mag = if value < 0 { 0 - value } else { value }
+            let row = Row { part: p.part.clone(), bin: p.bin.clone(), book: book_qty, counted, diff, known: in_book, value, mag }
+            if in_book {
+                known.push(row)
+            } else {
+                unknown.push(row)
+            }
+        }
+    }
+    known.sort_by { a, b =>
+        match b.mag.cmp(a.mag) {
+            .Equal => match a.part.cmp(b.part) {
+                .Equal => a.bin.cmp(b.bin),
+                o => o,
+            },
+            o => o,
+        }
+    }
+    unknown.sort_by { a, b =>
+        match a.part.cmp(b.part) {
+            .Equal => a.bin.cmp(b.bin),
+            o => o,
+        }
+    }
+    let out: str = ""
+    let net: i64 = 0
+    for r in known {
+        net += r.value
+        let v = money(r.value)
+        out.push("${r.part},${r.bin},${r.book},${r.counted},${r.diff},${v}\n")
+    }
+    for r in unknown {
+        out.push("${r.part},${r.bin},0,${r.counted},${r.diff},?\n")
+    }
+    let uncounted = book.len().to_i64() - matched
+    out.push("net ${money(net)}\n")
+    out.push("uncounted ${uncounted}\n")
+    out
+}
+
+pub fn main() fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    provide { std.sys.Host } {
+        let book = load_book(std.sys.Fs.read_text("book.csv")?)?
+        let t = tally(std.sys.Fs.read_text("count.csv")?)?
+        std.sys.Stdio.write_out(report(book, t))?
+    }
+}

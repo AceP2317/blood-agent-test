@@ -1,0 +1,6 @@
+invoice,po,line,qty,amount_cents
+I1,PO7,1,6,1200
+I2,PO7,1,6,1205
+I3,PO7,1,1,200
+I4,PO8,2,3,99
+I5,PO7,10,2,5000

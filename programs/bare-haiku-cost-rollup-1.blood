@@ -1,0 +1,233 @@
+namespace app
+
+fn parse_cents(s: str) -> i64 fails { std.Malformed, std.Overflow } {
+    let parts = s.split(".")
+    let whole = std.num.parse_i64(parts[0].trim())?
+    let frac: i64 = 0
+    if parts.len() > 1 {
+        frac = std.num.parse_i64(parts[1].trim())?
+    }
+    whole * 100 + frac
+}
+
+fn main() needs { std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    let bom = std.sys.Fs.read_text("bom.csv")?
+    let costs_text = std.sys.Fs.read_text("costs.csv")?
+
+    // ids map a part name to its id + 1 (0 means absent)
+    let ids: Map<str, u64> = Map.new()
+    let names: Vec<str> = Vec.new()
+    let ep: Vec<u64> = Vec.new()
+    let ec: Vec<u64> = Vec.new()
+    let eq: Vec<i64> = Vec.new()
+
+    for line in bom.lines() {
+        let t = line.trim()
+        let f = t.split(",")
+        if f.len() == 3 && f[0].trim() != "parent" {
+            let pn = f[0].trim().clone()
+            let cn = f[1].trim().clone()
+            let qty = std.num.parse_i64(f[2].trim())?
+
+            let gp = ids.get(pn.clone()) ?? 0
+            let pid: u64 = if gp == 0 { names.len() } else { gp - 1 }
+            if gp == 0 {
+                ids.insert(pn.clone(), pid + 1)
+                names.push(pn)
+            }
+
+            let gc = ids.get(cn.clone()) ?? 0
+            let cid: u64 = if gc == 0 { names.len() } else { gc - 1 }
+            if gc == 0 {
+                ids.insert(cn.clone(), cid + 1)
+                names.push(cn)
+            }
+
+            ep.push(pid)
+            ec.push(cid)
+            eq.push(qty)
+        }
+    }
+
+    let n = names.len()
+    let ecount = ep.len()
+
+    let cost: Vec<i64> = Vec.new()
+    let hascost: Vec<bool> = Vec.new()
+    for i in 0..n {
+        cost.push(0)
+        hascost.push(false)
+    }
+
+    for line in costs_text.lines() {
+        let t = line.trim()
+        let f = t.split(",")
+        if f.len() == 2 && f[0].trim() != "part" {
+            let g = ids.get(f[0].trim().clone()) ?? 0
+            if g > 0 {
+                let pid = g - 1
+                cost[pid] = parse_cents(f[1].trim())?
+                hascost[pid] = true
+            }
+        }
+    }
+
+    // number of child rows per part; a part with rows is a made part
+    let outdeg: Vec<u64> = Vec.new()
+    for i in 0..n {
+        outdeg.push(0)
+    }
+    for e in 0..ecount {
+        let p = ep[e]
+        outdeg[p] = outdeg[p] + 1
+    }
+
+    // forward adjacency (CSR): child rows of v are fedge[fstart[v] .. fstart[v+1]]
+    let fstart: Vec<u64> = Vec.new()
+    let acc: u64 = 0
+    for v in 0..n {
+        fstart.push(acc)
+        acc = acc + outdeg[v]
+    }
+    fstart.push(acc)
+    let fill: Vec<u64> = Vec.new()
+    for v in 0..n {
+        fill.push(fstart[v])
+    }
+    let fedge: Vec<u64> = Vec.new()
+    for e in 0..ecount {
+        fedge.push(0)
+    }
+    for e in 0..ecount {
+        let p = ep[e]
+        fedge[fill[p]] = e
+        fill[p] = fill[p] + 1
+    }
+
+    // reverse adjacency (CSR): parent rows of c are redge[rstart[c] .. rstart[c+1]]
+    let indeg: Vec<u64> = Vec.new()
+    for i in 0..n {
+        indeg.push(0)
+    }
+    for e in 0..ecount {
+        let c = ec[e]
+        indeg[c] = indeg[c] + 1
+    }
+    let rstart: Vec<u64> = Vec.new()
+    let acc2: u64 = 0
+    for v in 0..n {
+        rstart.push(acc2)
+        acc2 = acc2 + indeg[v]
+    }
+    rstart.push(acc2)
+    let rfill: Vec<u64> = Vec.new()
+    for v in 0..n {
+        rfill.push(rstart[v])
+    }
+    let redge: Vec<u64> = Vec.new()
+    for e in 0..ecount {
+        redge.push(0)
+    }
+    for e in 0..ecount {
+        let c = ec[e]
+        redge[rfill[c]] = e
+        rfill[c] = rfill[c] + 1
+    }
+
+    // peel parts whose child rows are all peeled. A part never peeled reaches a cycle.
+    let left: Vec<u64> = Vec.new()
+    let done: Vec<bool> = Vec.new()
+    let queue: Vec<u64> = Vec.new()
+    for v in 0..n {
+        left.push(outdeg[v])
+        done.push(false)
+        if outdeg[v] == 0 {
+            queue.push(v)
+            done[v] = true
+        }
+    }
+    let head: u64 = 0
+    while head < queue.len() {
+        let v = queue[head]
+        head = head + 1
+        for k in rstart[v]..rstart[v + 1] {
+            let p = ep[redge[k]]
+            left[p] = left[p] - 1
+            if left[p] == 0 {
+                queue.push(p)
+                done[p] = true
+            }
+        }
+    }
+
+    // each purchased part with no cost gets one bit in every part's bit set
+    let midx: Vec<u64> = Vec.new()
+    let m: u64 = 0
+    for v in 0..n {
+        if outdeg[v] == 0 && !hascost[v] {
+            midx.push(m)
+            m = m + 1
+        } else {
+            midx.push(0)
+        }
+    }
+    let w: u64 = (m + 63) / 64
+    let zero: u64 = 0
+    let one: u64 = 1
+    let bits: Vec<u64> = Vec.new()
+    for k in 0..n * w {
+        bits.push(zero)
+    }
+
+    let qn = queue.len()
+    for idx in 0..qn {
+        let v = queue[idx]
+        if outdeg[v] == 0 {
+            if !hascost[v] {
+                let j = midx[v]
+                bits[v * w + j / 64] = bits[v * w + j / 64] | (one << (j % 64))
+            }
+        } else {
+            let sum: i64 = 0
+            for k in fstart[v]..fstart[v + 1] {
+                let e = fedge[k]
+                let c = ec[e]
+                sum = sum + eq[e] * cost[c]
+                for t in 0..w {
+                    bits[v * w + t] = bits[v * w + t] | bits[c * w + t]
+                }
+            }
+            cost[v] = sum
+        }
+    }
+
+    // made parts, in ascending name order
+    let mnames: Vec<str> = Vec.new()
+    for v in 0..n {
+        if outdeg[v] > 0 {
+            mnames.push(names[v].clone())
+        }
+    }
+    mnames.sort()
+
+    for nm in mnames {
+        let v = (ids.get(nm.clone()) ?? 1) - 1
+        let res: str = "loop"
+        if done[v] {
+            let cnt: u64 = 0
+            for t in 0..w {
+                cnt = cnt + bits[v * w + t].popcount()
+            }
+            if cnt > 0 {
+                res = "incomplete $cnt"
+            } else {
+                let c = cost[v]
+                let fr = c % 100
+                let pad = if fr < 10 { "0" } else { "" }
+                let whole = c / 100
+                res = "$whole.$pad$fr"
+            }
+        }
+        std.sys.Stdio.write_out("$nm $res\n")?
+    }
+}

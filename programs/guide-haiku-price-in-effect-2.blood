@@ -1,0 +1,197 @@
+namespace app
+
+/// One price row. `key` is part id * 100000000 + date (YYYYMMDD), so rows sort by part, then date.
+/// `pos` is the file position, used as the last tie-break.
+struct PriceRow { key: u64, min_qty: u64, pos: u64, cents: u64 }
+
+/// Format an amount held in cents as `D.CC`.
+fn money(c: u64) -> str {
+    let f = c % 100
+    let frac = if f < 10 { "0$f" } else { "$f" }
+    "${c / 100}.$frac"
+}
+
+/// Parse a decimal price such as `2.50` into cents.
+fn cents_of(s: str) -> u64 fails { std.Malformed, std.Overflow } {
+    let parts = s.trim().split(".")
+    let whole = std.num.parse_u64(parts[0].trim())?
+    if parts.len() == 1 {
+        return whole * 100
+    }
+    let frac = std.num.parse_u64(parts[1].trim())?
+    if parts[1].trim().len() == 1 {
+        whole * 100 + frac * 10
+    } else {
+        whole * 100 + frac
+    }
+}
+
+/// Parse `YYYY-MM-DD` into the integer YYYYMMDD.
+fn date_of(s: str) -> u64 fails { std.Malformed, std.Overflow } {
+    std.num.parse_u64(s.trim().replace("-", ""))?
+}
+
+/// Smallest power of two that is at least `n` (and at least 1).
+fn pow2_at_least(n: u64) -> u64 {
+    let s: u64 = 1
+    while s < n {
+        s = s * 2
+    }
+    s
+}
+
+/// First index whose key is at least `target`.
+fn lower_bound(rows: Vec<PriceRow>, target: u64) -> u64 {
+    let lo: u64 = 0
+    let hi: u64 = rows.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if rows[mid].key < target {
+            lo = mid + 1
+        } else {
+            hi = mid
+        }
+    }
+    lo
+}
+
+/// First index whose key is greater than `target`.
+fn upper_bound(rows: Vec<PriceRow>, target: u64) -> u64 {
+    let lo: u64 = 0
+    let hi: u64 = rows.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if rows[mid].key <= target {
+            lo = mid + 1
+        } else {
+            hi = mid
+        }
+    }
+    lo
+}
+
+/// Rightmost index in [a, b) whose min_qty is at most `q`, using a min segment tree.
+fn rightmost(tree: Vec<u64>, node: u64, nl: u64, nr: u64, a: u64, b: u64, q: u64) -> Option<u64> {
+    if nr <= a || nl >= b || tree[node] > q {
+        return .None
+    }
+    if nr - nl == 1 {
+        return .Some(nl)
+    }
+    let mid = (nl + nr) / 2
+    let r = rightmost(tree, 2 * node + 1, mid, nr, a, b, q)
+    if r.is_some() {
+        return r
+    }
+    rightmost(tree, 2 * node, nl, mid, a, b, q)
+}
+
+/// The price in effect for a part (id `pid`) on `date` for `qty`, in cents.
+fn price_for(rows: Vec<PriceRow>, tree: Vec<u64>, sz: u64, pid: u64, date: u64, qty: u64) -> Option<u64> {
+    let base = pid * 100000000
+    let s = lower_bound(rows, base)
+    let p = upper_bound(rows, base + date)
+    if p <= s {
+        return .None
+    }
+    match rightmost(tree, 1, 0, sz, s, p, qty) {
+        .Some(j) => .Some(rows[j].cents),
+        .None => .None,
+    }
+}
+
+fn report(prices_text: str, orders_text: str) -> str fails { std.Malformed, std.Overflow } {
+    // Part names are interned to small integer ids.
+    let ids: Map<str, u64> = Map.new()
+    let rows: Vec<PriceRow> = []
+    let plines = prices_text.lines()
+    for i in 1..plines.len() {
+        let line = plines[i].trim()
+        if !line.is_empty() {
+            let f = line.split(",")
+            let name = f[0].trim()
+            let pid = match ids.lookup(name) {
+                .Some(v) => v,
+                .None => {
+                    let n = ids.len()
+                    ids.insert(name.clone(), n)
+                    n
+                },
+            }
+            let date = date_of(f[1])?
+            let minq = std.num.parse_u64(f[2].trim())?
+            let cents = cents_of(f[3])?
+            let pos = rows.len()
+            rows.push(PriceRow { key: pid * 100000000 + date, min_qty: minq, pos, cents })
+        }
+    }
+
+    // Sort by part and date, then min_qty, then file position.
+    rows.sort_by { a, b =>
+        match a.key.cmp(b.key) {
+            .Equal => match a.min_qty.cmp(b.min_qty) {
+                .Equal => a.pos.cmp(b.pos),
+                o => o,
+            },
+            o => o,
+        }
+    }
+
+    // Segment tree over min_qty, padded to a power of two.
+    let n = rows.len()
+    let sz = pow2_at_least(n)
+    let tree = Vec.filled(2 * sz, std.u64.MAX)
+    for i in 0..n {
+        tree[sz + i] = rows[i].min_qty
+    }
+    for k in 0..sz - 1 {
+        let node = sz - 1 - k
+        tree[node] = std.num.min(tree[2 * node], tree[2 * node + 1])
+    }
+
+    let out = ""
+    let total: u64 = 0
+    let unpriced: u64 = 0
+    let olines = orders_text.lines()
+    for i in 1..olines.len() {
+        let line = olines[i].trim()
+        if !line.is_empty() {
+            let f = line.split(",")
+            let oid = f[0].trim()
+            let pname = f[1].trim()
+            let odate = date_of(f[2])?
+            let qty = std.num.parse_u64(f[3].trim())?
+            let found: Option<u64> = match ids.lookup(pname) {
+                .Some(pid) => price_for(rows, tree, sz, pid, odate, qty),
+                .None => .None,
+            }
+            match found {
+                .Some(c) => {
+                    let ext = c * qty
+                    total += ext
+                    out.push("${oid},${pname},${money(c)},${money(ext)}\n")
+                },
+                .None => {
+                    unpriced += 1
+                    out.push("${oid},${pname},none,none\n")
+                },
+            }
+        }
+    }
+    out.push("total ${money(total)}\n")
+    out.push("unpriced $unpriced\n")
+    out
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    try {
+        let prices = std.sys.Fs.read_text("prices.csv")?
+        let orders = std.sys.Fs.read_text("orders.csv")?
+        std.sys.Stdio.write_out(report(prices, orders)?)?
+        0
+    } catch {
+        std.sys.IoError { .. } => 1,
+        std.Malformed { .. } => 2,
+        std.Overflow {} => 2,
+    }
+}

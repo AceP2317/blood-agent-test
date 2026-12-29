@@ -1,0 +1,200 @@
+namespace app
+
+/// Converts a price such as `12.50` to cents.
+priv fn cents(text: str) -> i64 fails { std.Malformed, std.Overflow } {
+    std.num.parse_i64(text.replace(".", ""))?
+}
+
+/// The id of `name`, giving a new name the next free id.
+priv fn intern(mut ids: Map<str, u64>, mut names: Vec<str>, name: str) -> u64 {
+    match ids.lookup(name) {
+        .Some(id) => id,
+        .None => {
+            let id = names.len()
+            ids.insert(name.clone(), id)
+            names.push(name.clone())
+            id
+        },
+    }
+}
+
+/// Formats cents as dollars with exactly two decimals.
+priv fn money(c: i64) -> str {
+    let frac = c % 100
+    let pad = if frac < 10 { "0" } else { "" }
+    "${c / 100}.$pad${frac}"
+}
+
+/// The number of set bits in `v`.
+priv fn popcount(v: u64) -> u64 {
+    let a = v - ((v >> 1) & 0x5555555555555555)
+    let b = (a & 0x3333333333333333) + ((a >> 2) & 0x3333333333333333)
+    let c = (b + (b >> 4)) & 0x0f0f0f0f0f0f0f0f
+    let d = c + (c >> 8)
+    let e = d + (d >> 16)
+    let f = e + (e >> 32)
+    f & 0x7f
+}
+
+/// The report for the contents of `bom.csv` and `costs.csv`.
+priv fn report(bom: str, costs: str) -> str fails { std.Malformed, std.Overflow } {
+    let ids: Map<str, u64> = Map.new()
+    let names: Vec<str> = []
+    let parent_of: Vec<u64> = []
+    let child_of: Vec<u64> = []
+    let qty_of: Vec<u64> = []
+    let bom_lines = bom.lines()
+    for i in 1..bom_lines.len() {
+        let f = bom_lines[i].trim().split(",")
+        if f.len() >= 3 {
+            let p = intern(mut ids, mut names, f[0].trim())
+            let c = intern(mut ids, mut names, f[1].trim())
+            parent_of.push(p)
+            child_of.push(c)
+            qty_of.push(std.num.parse_u64(f[2].trim())?)
+        }
+    }
+    let cost_lines = costs.lines()
+    let cost_part: Vec<u64> = []
+    let cost_val: Vec<i64> = []
+    for i in 1..cost_lines.len() {
+        let f = cost_lines[i].trim().split(",")
+        if f.len() >= 2 {
+            let p = intern(mut ids, mut names, f[0].trim())
+            cost_part.push(p)
+            cost_val.push(cents(f[1].trim())?)
+        }
+    }
+
+    let n = names.len()
+    let made: Vec<bool> = Vec.filled(n, false)
+    let has_cost: Vec<bool> = Vec.filled(n, false)
+    let cost: Vec<i64> = Vec.filled(n, 0)
+    let kids: Vec<Vec<u64>> = []
+    let kid_qty: Vec<Vec<u64>> = []
+    let parents: Vec<Vec<u64>> = []
+    for _ in 0..n {
+        kids.push([])
+        kid_qty.push([])
+        parents.push([])
+    }
+    for k in 0..parent_of.len() {
+        made[parent_of[k]] = true
+        kids[parent_of[k]].push(child_of[k])
+        kid_qty[parent_of[k]].push(qty_of[k])
+        parents[child_of[k]].push(parent_of[k])
+    }
+    for k in 0..cost_part.len() {
+        has_cost[cost_part[k]] = true
+        cost[cost_part[k]] = cost_val[k]
+    }
+
+    // Peel parts whose children are all done. A made part never peeled reaches a cycle.
+    let remaining: Vec<u64> = Vec.filled(n, 0)
+    let resolved: Vec<bool> = Vec.filled(n, false)
+    let queue: Vec<u64> = []
+    for p in 0..n {
+        remaining[p] = kids[p].len()
+        if !made[p] {
+            resolved[p] = true
+            queue.push(p)
+        }
+    }
+
+    // Numbering: made parts get bit-rows, missing-cost purchased parts get bits.
+    let miss_idx: Vec<u64> = Vec.filled(n, 0)
+    let made_idx: Vec<u64> = Vec.filled(n, 0)
+    let miss_total: u64 = 0
+    let made_total: u64 = 0
+    for p in 0..n {
+        if made[p] {
+            made_idx[p] = made_total
+            made_total += 1
+        } else if !has_cost[p] {
+            miss_idx[p] = miss_total
+            miss_total += 1
+        }
+    }
+    let w = (miss_total + 63) / 64
+    let bits: Vec<u64> = Vec.filled(made_total * w, 0)
+    let value: Vec<i64> = Vec.filled(n, 0)
+    let miss_count: Vec<u64> = Vec.filled(n, 0)
+    let one: u64 = 1
+
+    let head: u64 = 0
+    while head < queue.len() {
+        let c = queue[head]
+        head += 1
+        if made[c] {
+            let base = made_idx[c] * w
+            for k in 0..kids[c].len() {
+                let d = kids[c][k]
+                if made[d] {
+                    let db = made_idx[d] * w
+                    for j in 0..w {
+                        bits[base + j] = bits[base + j] | bits[db + j]
+                    }
+                } else if !has_cost[d] {
+                    let b = miss_idx[d]
+                    bits[base + b / 64] = bits[base + b / 64] | (one << (b % 64))
+                }
+            }
+            let cnt: u64 = 0
+            for j in 0..w {
+                cnt += popcount(bits[base + j])
+            }
+            miss_count[c] = cnt
+            if cnt == 0 {
+                let total: i64 = 0
+                for k in 0..kids[c].len() {
+                    let d = kids[c][k]
+                    let v = if made[d] { value[d] } else { cost[d] }
+                    total += kid_qty[c][k].to_i64() * v
+                }
+                value[c] = total
+            }
+        }
+        for k in 0..parents[c].len() {
+            let p = parents[c][k]
+            remaining[p] -= 1
+            if remaining[p] == 0 {
+                resolved[p] = true
+                queue.push(p)
+            }
+        }
+    }
+
+    let made_ids: Vec<u64> = []
+    for p in 0..n {
+        if made[p] {
+            made_ids.push(p)
+        }
+    }
+    made_ids.sort_by { a, b => names[a].cmp(names[b]) }
+    let out = ""
+    for p in made_ids {
+        let name = names[p]
+        if !resolved[p] {
+            out.push("$name loop\n")
+        } else if miss_count[p] > 0 {
+            out.push("$name incomplete ${miss_count[p]}\n")
+        } else {
+            out.push("$name ${money(value[p])}\n")
+        }
+    }
+    out
+}
+
+/// Reads `bom.csv` and `costs.csv` from the folder, prints the report.
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    try {
+        let bom = std.sys.Fs.read_text("bom.csv")?
+        let costs = std.sys.Fs.read_text("costs.csv")?
+        std.sys.Stdio.write_out(report(bom, costs)?)?
+        0
+    } catch {
+        std.sys.IoError { .. } => 1,
+        std.Malformed { .. } => 2,
+        std.Overflow {} => 2,
+    }
+}

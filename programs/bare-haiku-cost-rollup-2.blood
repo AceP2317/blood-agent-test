@@ -1,0 +1,222 @@
+namespace app
+
+fn intern(mut ids: Map<str, u64>, mut names: Vec<str>, s: str) -> u64 {
+    if ids.contains_str(s) {
+        return ids.get(s) ?? 0
+    }
+    let id: u64 = names.len()
+    ids.insert(s.clone(), id)
+    names.push(s.clone())
+    return id
+}
+
+fn zeros(k: u64) -> Vec<u64> {
+    let v: Vec<u64> = Vec.new()
+    for i in 0..k {
+        v.push(0)
+    }
+    return v
+}
+
+fn parse_cents(s: str) -> u64 fails { std.Malformed, std.Overflow } {
+    let parts = s.split(".")
+    let ip = std.num.parse_u64(parts[0].trim())?
+    if parts.len() < 2 {
+        return ip * 100
+    }
+    let fs = parts[1].trim()
+    let fr = std.num.parse_u64(fs)?
+    let fr2 = if fs.len() == 1 { fr * 10 } else { fr }
+    return ip * 100 + fr2
+}
+
+fn main() needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    let bom = std.sys.Fs.read_text("bom.csv")?
+    let cst = std.sys.Fs.read_text("costs.csv")?
+
+    let ids: Map<str, u64> = Map.new()
+    let names: Vec<str> = Vec.new()
+    let ep: Vec<u64> = Vec.new()
+    let ec: Vec<u64> = Vec.new()
+    let eq: Vec<u64> = Vec.new()
+
+    let bl = bom.split("\n")
+    let nb = bl.len()
+    for r in 1..nb {
+        let line = bl[r].trim()
+        if line.len() > 0 {
+            let f = line.split(",")
+            let p = intern(mut ids, mut names, f[0].trim())
+            let c = intern(mut ids, mut names, f[1].trim())
+            let q = std.num.parse_u64(f[2].trim())?
+            ep.push(p)
+            ec.push(c)
+            eq.push(q)
+        }
+    }
+
+    let n: u64 = names.len()
+    let ne: u64 = ep.len()
+
+    // made flags, and dense index among made parts
+    let made = zeros(n)
+    for e in 0..ne {
+        made[ep[e]] = 1
+    }
+    let midx = zeros(n)
+    let nm: u64 = 0
+    for i in 0..n {
+        if made[i] == 1 {
+            midx[i] = nm
+            nm = nm + 1
+        }
+    }
+
+    // known costs; a row for a made part is ignored
+    let known = zeros(n)
+    let cval = zeros(n)
+    let cl = cst.split("\n")
+    let ncl = cl.len()
+    for r in 1..ncl {
+        let line = cl[r].trim()
+        if line.len() > 0 {
+            let f = line.split(",")
+            let nm2 = f[0].trim()
+            if ids.contains_str(nm2) {
+                let id: u64 = ids.get(nm2) ?? 0
+                known[id] = 1
+                cval[id] = parse_cents(f[1].trim())?
+            }
+        }
+    }
+
+    // index of each purchased part with no cost
+    let mi = zeros(n)
+    let mcount: u64 = 0
+    for i in 0..n {
+        if made[i] == 0 && known[i] == 0 {
+            mi[i] = mcount
+            mcount = mcount + 1
+        }
+    }
+    let nw: u64 = (mcount + 63) / 64
+
+    // bitset rows for made parts: the missing purchased parts reachable
+    let bits: Vec<u64> = Vec.new()
+    for k in 0..(nm * nw) {
+        bits.push(0)
+    }
+    let csum = zeros(n)
+    let outdeg = zeros(n)
+    for e in 0..ne {
+        let p = ep[e]
+        let c = ec[e]
+        if made[c] == 1 {
+            outdeg[p] = outdeg[p] + 1
+        } else if known[c] == 1 {
+            csum[p] = csum[p].wrapping_add(eq[e].wrapping_mul(cval[c]))
+        } else {
+            let idx = mi[c]
+            let pos = midx[p] * nw + idx / 64
+            let one: u64 = 1
+            bits[pos] = bits[pos] | (one << (idx % 64))
+        }
+    }
+
+    // reverse adjacency: for each made child, the edges that enter it
+    let rcnt = zeros(n + 1)
+    for e in 0..ne {
+        if made[ec[e]] == 1 {
+            rcnt[ec[e]] = rcnt[ec[e]] + 1
+        }
+    }
+    let rstart = zeros(n + 1)
+    let total: u64 = 0
+    for i in 0..n {
+        rstart[i] = total
+        total = total + rcnt[i]
+    }
+    rstart[n] = total
+    let fillp = zeros(n + 1)
+    for i in 0..n {
+        fillp[i] = rstart[i]
+    }
+    let redge = zeros(total)
+    for e in 0..ne {
+        let c = ec[e]
+        if made[c] == 1 {
+            redge[fillp[c]] = e
+            fillp[c] = fillp[c] + 1
+        }
+    }
+
+    // peel made parts whose made children are all peeled; the ones
+    // never peeled contain a part that contains itself
+    let queue: Vec<u64> = Vec.new()
+    for i in 0..n {
+        if made[i] == 1 && outdeg[i] == 0 {
+            queue.push(i)
+        }
+    }
+    let popped = zeros(n)
+    let cnt = zeros(n)
+    let qh: u64 = 0
+    while qh < queue.len() {
+        let c = queue[qh]
+        qh = qh + 1
+        popped[c] = 1
+
+        // count the distinct missing purchased parts under c
+        let base = midx[c] * nw
+        let tally: u64 = 0
+        for w in 0..nw {
+            let x = bits[base + w]
+            while x != 0 {
+                x = x & (x - 1)
+                tally = tally + 1
+            }
+        }
+        cnt[c] = tally
+
+        // hand c's cost and missing set to each parent
+        for k in rstart[c]..rstart[c + 1] {
+            let e = redge[k]
+            let p = ep[e]
+            if tally == 0 {
+                csum[p] = csum[p].wrapping_add(eq[e].wrapping_mul(csum[c]))
+            }
+            let pbase = midx[p] * nw
+            for w in 0..nw {
+                bits[pbase + w] = bits[pbase + w] | bits[base + w]
+            }
+            outdeg[p] = outdeg[p] - 1
+            if outdeg[p] == 0 {
+                queue.push(p)
+            }
+        }
+    }
+
+    // output, made parts in ascending name order
+    let sn: Vec<str> = Vec.new()
+    for i in 0..n {
+        if made[i] == 1 {
+            sn.push(names[i].clone())
+        }
+    }
+    sn.sort()
+    for s in sn {
+        let id: u64 = ids.get(s.clone()) ?? 0
+        if popped[id] == 0 {
+            std.sys.Stdio.write_out("$s loop\n")?
+        } else if cnt[id] > 0 {
+            let cc = cnt[id]
+            std.sys.Stdio.write_out("$s incomplete $cc\n")?
+        } else {
+            let cv = csum[id]
+            let ip = cv / 100
+            let fr = cv % 100
+            let fs = if fr < 10 { "0$fr" } else { "$fr" }
+            std.sys.Stdio.write_out("$s $ip.$fs\n")?
+        }
+    }
+}

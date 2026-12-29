@@ -1,0 +1,267 @@
+namespace app
+
+// Exact arithmetic: every amount is a little-endian vector of decimal digits
+// (index 0 is the units digit, each entry 0..9). Amounts are kept in units of
+// 1/10000 of the currency unit, so unit prices with up to 4 decimals are exact.
+
+struct Row {
+    vendor: str,
+    count: i64,
+    total: Vec<i64>,
+}
+
+// Big-endian digit string (only 0-9) -> little-endian digit vector.
+fn digits_of(s: str) -> Vec<i64> {
+    let r: Vec<i64> = Vec.new()
+    let i: u64 = s.len()
+    while i > 0 {
+        i = i - 1
+        r.push(s.byte(i).to_i64() - 48)
+    }
+    r
+}
+
+// Unit price text (e.g. "2.5", "0.0015", "12") -> digits of price * 10000.
+fn scaled_price(p: str) -> Vec<i64> {
+    let n: u64 = p.len()
+    let f: i64 = 0
+    let seen = false
+    let i: u64 = 0
+    while i < n {
+        if p.byte(i) == 46 {
+            seen = true
+        } else {
+            if seen {
+                f = f + 1
+            }
+        }
+        i = i + 1
+    }
+    let r: Vec<i64> = Vec.new()
+    let z: i64 = 0
+    while z < 4 - f {
+        r.push(0)
+        z = z + 1
+    }
+    let j: u64 = n
+    while j > 0 {
+        j = j - 1
+        let c = p.byte(j)
+        if c != 46 {
+            r.push(c.to_i64() - 48)
+        }
+    }
+    r
+}
+
+fn digit_at(a: Vec<i64>, i: u64) -> i64 {
+    if i < a.len() {
+        a[i]
+    } else {
+        0
+    }
+}
+
+fn add(a: Vec<i64>, b: Vec<i64>) -> Vec<i64> {
+    let r: Vec<i64> = Vec.new()
+    let n: u64 = a.len()
+    if b.len() > n {
+        n = b.len()
+    }
+    let carry: i64 = 0
+    let i: u64 = 0
+    while i < n {
+        let s: i64 = digit_at(a, i) + digit_at(b, i) + carry
+        r.push(s % 10)
+        carry = s / 10
+        i = i + 1
+    }
+    if carry > 0 {
+        r.push(carry)
+    }
+    r
+}
+
+fn mul(a: Vec<i64>, b: Vec<i64>) -> Vec<i64> {
+    let n: u64 = a.len()
+    let m: u64 = b.len()
+    let r: Vec<i64> = Vec.new()
+    let k: u64 = 0
+    while k < n + m {
+        r.push(0)
+        k = k + 1
+    }
+    let i: u64 = 0
+    while i < n {
+        let carry: i64 = 0
+        let j: u64 = 0
+        while j < m {
+            let cur: i64 = r[i + j] + a[i] * b[j] + carry
+            r[i + j] = cur % 10
+            carry = cur / 10
+            j = j + 1
+        }
+        let p: u64 = i + m
+        while carry > 0 {
+            let cur2: i64 = r[p] + carry
+            r[p] = cur2 % 10
+            carry = cur2 / 10
+            p = p + 1
+        }
+        i = i + 1
+    }
+    r
+}
+
+// Number of digits up to and including the highest non-zero digit (0 for zero).
+fn eff_len(a: Vec<i64>) -> u64 {
+    let n: u64 = a.len()
+    let go = true
+    while go && n > 0 {
+        if a[n - 1] == 0 {
+            n = n - 1
+        } else {
+            go = false
+        }
+    }
+    n
+}
+
+// Returns -1, 0 or 1.
+fn cmp_big(a: Vec<i64>, b: Vec<i64>) -> i64 {
+    let la: u64 = eff_len(a)
+    let lb: u64 = eff_len(b)
+    if la != lb {
+        if la < lb {
+            return -1
+        }
+        return 1
+    }
+    let i: u64 = la
+    while i > 0 {
+        i = i - 1
+        if a[i] != b[i] {
+            if a[i] < b[i] {
+                return -1
+            }
+            return 1
+        }
+    }
+    0
+}
+
+// Big-endian decimal string without leading zeros ("0" for zero).
+fn to_str(a: Vec<i64>) -> str {
+    let l: u64 = eff_len(a)
+    if l == 0 {
+        return "0"
+    }
+    let s = ""
+    let i: u64 = l
+    while i > 0 {
+        i = i - 1
+        s = "${s}${a[i]}"
+    }
+    s
+}
+
+fn strip_zeros(s: str) -> str {
+    let i: u64 = 0
+    while i < s.len() - 1 && s.byte(i) == 48 {
+        i = i + 1
+    }
+    s[i..s.len()]
+}
+
+// Amount in 1/10000 units -> "dollars.cc", rounded half up to cents.
+fn fmt_total(s: Vec<i64>) -> str {
+    let half: Vec<i64> = Vec.new()
+    half.push(0)
+    half.push(5)
+    let t = add(s, half)
+    // cents = floor((amount + 0.005) / 0.01) = t without its two lowest digits
+    let c: Vec<i64> = Vec.new()
+    let i: u64 = 2
+    while i < t.len() {
+        c.push(t[i])
+        i = i + 1
+    }
+    let cs = to_str(c)
+    let padded = "00${cs}"
+    let n: u64 = padded.len()
+    let dollars = strip_zeros(padded[0..n - 2])
+    let frac = padded[n - 2..n]
+    "${dollars}.${frac}"
+}
+
+fn main() needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.NotFound } {
+    let text = std.sys.Fs.read_text("lines.csv")?
+    let lines = text.split("\n")
+
+    // vendor -> 1 + position in names/counts/totals
+    let index: Map<str, u64> = Map.new()
+    let names: Vec<str> = Vec.new()
+    let counts: Vec<i64> = Vec.new()
+    let totals: Vec<Vec<i64>> = Vec.new()
+    let all_total: Vec<i64> = Vec.new()
+    let all_count: i64 = 0
+    let header_seen = false
+
+    let li: u64 = 0
+    while li < lines.len() {
+        let line = lines[li].trim()
+        li = li + 1
+        if line.len() > 0 {
+            if header_seen {
+                let f = line.split(",")
+                let status = f[5].trim()
+                if status == "open" {
+                    let vendor = f[2].trim()
+                    let qty = digits_of(f[3].trim())
+                    let price = scaled_price(f[4].trim())
+                    let value = mul(qty, price)
+
+                    all_total = add(all_total, value)
+                    all_count = all_count + 1
+
+                    let found: u64 = index.get(vendor) ?? 0
+                    if found == 0 {
+                        names.push(vendor.clone())
+                        index.insert(vendor, names.len())
+                        counts.push(1)
+                        totals.push(value)
+                    } else {
+                        let slot: u64 = found - 1
+                        counts[slot] = counts[slot] + 1
+                        totals[slot] = add(totals[slot], value)
+                    }
+                }
+            } else {
+                header_seen = true
+            }
+        }
+    }
+
+    let rows: Vec<Row> = Vec.new()
+    let k: u64 = 0
+    while k < names.len() {
+        rows.push(Row { vendor: names[k].clone(), count: counts[k], total: totals[k].clone() })
+        k = k + 1
+    }
+
+    rows.sort_by(|a, b| {
+        let c = cmp_big(b.total, a.total)
+        if c != 0 {
+            c.cmp(0)
+        } else {
+            a.vendor.cmp(b.vendor)
+        }
+    })
+
+    for r in rows {
+        let t = fmt_total(r.total)
+        std.sys.Stdio.write_out("${r.vendor},${r.count},${t}\n")?
+    }
+    let at = fmt_total(all_total)
+    std.sys.Stdio.write_out("TOTAL,${all_count},${at}\n")?
+}

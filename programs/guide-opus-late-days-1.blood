@@ -1,0 +1,70 @@
+namespace app
+
+/// The deliveries promised in one month, `key` being `YYYY-MM`.
+pub struct Month {
+    key: str
+    received: u64 = 0
+    late: u64 = 0
+    open: u64 = 0
+    worst: i64 = 0
+}
+
+/// The months of the deliveries in `text`, earliest first.
+priv fn tally(text: str) -> Vec<Month> fails { std.Malformed } {
+    let months: Vec<Month> = []
+    let index: Map<str, u64> = Map.new()
+    let first = true
+    for line in text.lines() {
+        if first {
+            first = false
+            continue
+        }
+        if line.trim().is_empty() { continue }
+        // The dates are the last two fields, whatever the vendor's name holds.
+        let fields = line.split(",")
+        let n = fields.len()
+        if n < 4 { fail std.Malformed { at: 0 } }
+        let promised = fields[n - 2].trim()
+        let received = fields[n - 1].trim()
+        let due = std.time.days_from_civil(std.time.parse_date(promised)?)
+        let key: view str = promised[0..7]
+        let slot = index.lookup(key) ?? months.len()
+        if slot == months.len() {
+            months.push(Month { key: key.to_owned() })
+            index.insert(key.to_owned(), slot)
+        }
+        if received.is_empty() {
+            months[slot].open += 1
+        } else {
+            let days = std.time.days_from_civil(std.time.parse_date(received)?) - due
+            months[slot].received += 1
+            if days > 0 {
+                months[slot].late += 1
+                if days > months[slot].worst { months[slot].worst = days }
+            }
+        }
+    }
+    months.sort_by { a, b => a.key.cmp(b.key) }
+    months
+}
+
+/// `part` as a percent of `whole` with one decimal, half rounded up; `-` when `whole` is 0.
+priv fn percent(part: u64, whole: u64) -> str {
+    if whole == 0 { return "-" }
+    let tenths = (part * 2000 + whole) / (whole * 2)
+    "${tenths / 10}.${tenths % 10}"
+}
+
+priv fn report(months: Vec<Month>) -> str {
+    let out = ""
+    for m in months {
+        let ontime = percent(m.received - m.late, m.received)
+        out.push("${m.key} received=${m.received} late=${m.late} ontime=$ontime worst=${m.worst} open=${m.open}\n")
+    }
+    out
+}
+
+pub fn main() needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let text = std.sys.Fs.read_text("receipts.csv")?
+    std.sys.Stdio.write_out(report(tally(text)?))?
+}

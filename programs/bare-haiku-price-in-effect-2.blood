@@ -1,0 +1,169 @@
+namespace app
+
+struct PRow { part: u64, from: i64, min_qty: i64, price: i64, idx: u64 }
+struct ORow { part: u64, date: i64, qty: i64, idx: u64 }
+
+// Reads the digits of a string as one integer: "2027-01-31" -> 20270131,
+// "2.50" -> 250, "99" -> 99.
+fn digits(s: str) -> i64 {
+    let v: i64 = 0
+    let n = s.len()
+    let i: u64 = 0
+    while i < n {
+        let c: u8 = s.byte(i)
+        if c >= 48 && c <= 57 {
+            v = v * 10 + (c - 48).to_i64()
+        }
+        i = i + 1
+    }
+    v
+}
+
+// Formats an amount held in cents as "whole.frac" with two decimals.
+fn money(c: i64) -> str {
+    let whole = c / 100
+    let frac = c % 100
+    if frac < 10 {
+        "${whole}.0${frac}"
+    } else {
+        "${whole}.${frac}"
+    }
+}
+
+// The price in cents for each order, in file order; -1 when the order has no price.
+fn prices_of_orders(ptext: str, otext: str) -> Vec<i64> fails { std.NotFound } {
+    let ids: Map<str, u64> = Map.new()
+    let nextid: u64 = 0
+    let rows: Vec<PRow> = Vec.new()
+    let pl = ptext.lines()
+    let pn = pl.len()
+    let r: u64 = 1
+    while r < pn {
+        let f = pl[r].split(",")
+        let name = f[0].trim()
+        if name.len() > 0 {
+            let id: u64 = 0
+            if ids.contains_str(name) {
+                id = ids.get(name)?
+            } else {
+                id = nextid
+                ids.insert(name.clone(), id)
+                nextid = nextid + 1
+            }
+            rows.push(PRow { part: id, from: digits(f[1]), min_qty: digits(f[2]), price: digits(f[3]), idx: rows.len() })
+        }
+        r = r + 1
+    }
+    // Priority order within a part: from, then min_qty, then file position.
+    rows.sort_by(|a, b| a.part.cmp(b.part).then(a.from.cmp(b.from)).then(a.min_qty.cmp(b.min_qty)).then(a.idx.cmp(b.idx)))
+
+    let ol = otext.lines()
+    let on = ol.len()
+    let orders: Vec<ORow> = Vec.new()
+    let res: Vec<i64> = Vec.new()
+    let o: u64 = 1
+    while o < on {
+        let f = ol[o].split(",")
+        let oid = f[0].trim()
+        if oid.len() > 0 {
+            let pname = f[1].trim()
+            let idx = res.len()
+            res.push(-1)
+            if ids.contains_str(pname) {
+                orders.push(ORow { part: ids.get(pname)?, date: digits(f[2]), qty: digits(f[3]), idx: idx })
+            }
+        }
+        o = o + 1
+    }
+    orders.sort_by(|a, b| a.part.cmp(b.part).then(a.date.cmp(b.date)).then(a.idx.cmp(b.idx)))
+
+    // Sweep the orders part by part, in date order. Rows with from <= date are added
+    // in priority order. The stack keeps the rows that could still win: their min_qty
+    // values increase from bottom to top. The winner for quantity q is the topmost
+    // stack row whose min_qty is at most q.
+    let no = orders.len()
+    let nr = rows.len()
+    let stack: Vec<u64> = Vec.new()
+    let z: u64 = 0
+    while z < nr {
+        stack.push(0)
+        z = z + 1
+    }
+    let sp: u64 = 0
+    let started = false
+    let curpart: u64 = 0
+    let rp: u64 = 0
+    let s: u64 = 0
+    while s < no {
+        let part = orders[s].part
+        let date = orders[s].date
+        let qty = orders[s].qty
+        if !started || part != curpart {
+            started = true
+            curpart = part
+            sp = 0
+        }
+        while rp < nr && rows[rp].part < part {
+            rp = rp + 1
+        }
+        while rp < nr && rows[rp].part == part && rows[rp].from <= date {
+            let mq = rows[rp].min_qty
+            while sp > 0 && rows[stack[sp - 1]].min_qty >= mq {
+                sp = sp - 1
+            }
+            stack[sp] = rp
+            sp = sp + 1
+            rp = rp + 1
+        }
+        // The stack values increase, so the rows with min_qty <= qty form a bottom part.
+        let lo: u64 = 0
+        let hi: u64 = sp
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if rows[stack[mid]].min_qty <= qty {
+                lo = mid + 1
+            } else {
+                hi = mid
+            }
+        }
+        if lo > 0 {
+            res[orders[s].idx] = rows[stack[lo - 1]].price
+        }
+        s = s + 1
+    }
+    res
+}
+
+fn main() needs { std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.NotFound } {
+    let ptext = std.sys.Fs.read_text("prices.csv")?
+    let otext = std.sys.Fs.read_text("orders.csv")?
+    let res = prices_of_orders(ptext, otext)?
+
+    let ol = otext.lines()
+    let on = ol.len()
+    let total: i64 = 0
+    let unpriced: i64 = 0
+    let o: u64 = 1
+    let k: u64 = 0
+    while o < on {
+        let f = ol[o].split(",")
+        let oid = f[0].trim()
+        if oid.len() > 0 {
+            let pname = f[1].trim()
+            let qty = digits(f[3])
+            let price = res[k]
+            if price < 0 {
+                unpriced = unpriced + 1
+                std.sys.Stdio.write_out("${oid},${pname},none,none\n")?
+            } else {
+                let ext = price * qty
+                total = total + ext
+                std.sys.Stdio.write_out("${oid},${pname},${money(price)},${money(ext)}\n")?
+            }
+            k = k + 1
+        }
+        o = o + 1
+    }
+    std.sys.Stdio.write_out("total ${money(total)}\n")?
+    std.sys.Stdio.write_out("unpriced ${unpriced}\n")?
+}

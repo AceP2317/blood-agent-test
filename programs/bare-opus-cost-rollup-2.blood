@@ -1,0 +1,184 @@
+namespace app
+
+fn intern(mut ids: Map<str, u64>, mut names: Vec<str>, name: str) -> u64 {
+    let next = names.len()
+    let id = ids.get(name) ?? next
+    if id == next {
+        names.push(name.clone())
+        ids.insert(name.clone(), id)
+    }
+    return id
+}
+
+fn money(c: i64) -> str {
+    let whole = c / 100
+    let part = c % 100
+    let sign = ""
+    if c < 0 {
+        sign = "-"
+        whole = 0 - whole
+        part = 0 - part
+    }
+    let pad = ""
+    if part < 10 { pad = "0" }
+    return "${sign}${whole}.${pad}${part}"
+}
+
+fn main() -> () needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    let bom = std.sys.Fs.read_text("bom.csv")?
+    let costs = std.sys.Fs.read_text("costs.csv")?
+    let ids: Map<str, u64> = Map.new()
+    let names: Vec<str> = Vec.new()
+    let par: Vec<u64> = Vec.new()
+    let chi: Vec<u64> = Vec.new()
+    let qty: Vec<i64> = Vec.new()
+    let first = true
+    for line in bom.split("\n") {
+        let f = line.trim().split(",")
+        if !first && f.len() == 3 {
+            par.push(intern(mut ids, mut names, f[0]))
+            chi.push(intern(mut ids, mut names, f[1]))
+            qty.push(f[2].parse_i64()?)
+        }
+        first = false
+    }
+    let n = names.len()
+    let m = par.len()
+
+    // Linked lists of edges by parent and by child; m marks the end.
+    let made: Vec<bool> = Vec.new()
+    let known: Vec<bool> = Vec.new()
+    let cost: Vec<i64> = Vec.new()
+    let down: Vec<u64> = Vec.new()
+    let up: Vec<u64> = Vec.new()
+    let left: Vec<u64> = Vec.new()
+    let slot: Vec<u64> = Vec.new()
+    let miss: Vec<u64> = Vec.new()
+    let done: Vec<bool> = Vec.new()
+    for i in 0..n {
+        made.push(false)
+        known.push(false)
+        cost.push(0)
+        down.push(m)
+        up.push(m)
+        left.push(0)
+        slot.push(0)
+        miss.push(0)
+        done.push(false)
+    }
+    let down_next: Vec<u64> = Vec.new()
+    let up_next: Vec<u64> = Vec.new()
+    for e in 0..m {
+        let p = par[e]
+        let c = chi[e]
+        made[p] = true
+        left[p] = left[p] + 1
+        down_next.push(down[p])
+        down[p] = e
+        up_next.push(up[c])
+        up[c] = e
+    }
+
+    first = true
+    for line in costs.split("\n") {
+        let f = line.trim().split(",")
+        if !first && f.len() == 2 {
+            let id = ids.get(f[0]) ?? n
+            if id < n && !made[id] {
+                cost[id] = f[1].replace(".", "").parse_i64()?
+                known[id] = true
+            }
+        }
+        first = false
+    }
+
+    // Made parts get a row of the bit table, purchased parts with no cost a column.
+    let rows: u64 = 0
+    let cols: u64 = 0
+    let queue: Vec<u64> = Vec.new()
+    let tops: Vec<str> = Vec.new()
+    for i in 0..n {
+        if made[i] {
+            slot[i] = rows
+            rows = rows + 1
+            tops.push(names[i].clone())
+        } else {
+            if !known[i] {
+                slot[i] = cols
+                cols = cols + 1
+                miss[i] = 1
+            }
+            queue.push(i)
+        }
+    }
+    let width = (cols + 63) / 64
+    let bits: Vec<u64> = Vec.new()
+    for i in 0..(rows * width) {
+        bits.push(0)
+    }
+
+    // Children before parents; parts that reach a loop are never queued.
+    let head: u64 = 0
+    while head < queue.len() {
+        let v = queue[head]
+        head = head + 1
+        done[v] = true
+        if made[v] {
+            let base = slot[v] * width
+            let any = false
+            let e = down[v]
+            while e < m {
+                let c = chi[e]
+                if miss[c] > 0 {
+                    any = true
+                    if made[c] {
+                        let from = slot[c] * width
+                        for w in 0..width {
+                            bits[base + w] = bits[base + w] | bits[from + w]
+                        }
+                    } else {
+                        let at = base + slot[c] / 64
+                        bits[at] = bits[at] | (1 << (slot[c] % 64))
+                    }
+                }
+                e = down_next[e]
+            }
+            if any {
+                let count: u64 = 0
+                for w in 0..width {
+                    count = count + bits[base + w].popcount()
+                }
+                miss[v] = count
+            } else {
+                let sum: i64 = 0
+                e = down[v]
+                while e < m {
+                    sum = sum + qty[e] * cost[chi[e]]
+                    e = down_next[e]
+                }
+                cost[v] = sum
+            }
+        }
+        let u = up[v]
+        while u < m {
+            let p = par[u]
+            left[p] = left[p] - 1
+            if left[p] == 0 { queue.push(p) }
+            u = up_next[u]
+        }
+    }
+
+    tops.sort()
+    let out: Vec<str> = Vec.new()
+    for name in tops {
+        let id = ids.get(name) ?? n
+        if !done[id] {
+            out.push("${name} loop\n")
+        } else if miss[id] > 0 {
+            out.push("${name} incomplete ${miss[id]}\n")
+        } else {
+            out.push("${name} ${money(cost[id])}\n")
+        }
+    }
+    std.sys.Stdio.write_out(std.text.join(out, ""))?
+}

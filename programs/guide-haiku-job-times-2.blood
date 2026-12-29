@@ -1,0 +1,114 @@
+namespace app
+
+/// A run that has started and not yet ended: which job it belongs to and when it started (seconds).
+priv struct Run { job: str, start: i64 }
+
+/// Split a line on spaces, dropping empty pieces.
+priv fn tokens(line: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for t in line.split(" ") {
+        if !t.is_empty() {
+            out.push(t.clone())
+        }
+    }
+    out
+}
+
+/// Days since 1970-01-01 for a proleptic Gregorian date.
+priv fn days_from_civil(y0: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y0 - 1 } else { y0 }
+    let era = if y >= 0 { y / 400 } else { (y - 399) / 400 }
+    let yoe = y - era * 400
+    let mp = if m > 2 { m - 3 } else { m + 9 }
+    let doy = (153 * mp + 2) / 5 + d - 1
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    era * 146097 + doe - 719468
+}
+
+/// Seconds since the epoch for a `YYYY-MM-DD` date and an `HH:MM:SS` time.
+priv fn stamp(date: str, time: str) -> i64 fails { std.Malformed, std.Overflow } {
+    let dp = date.split("-")
+    let tp = time.split(":")
+    let days = days_from_civil(std.num.parse_i64(dp[0])?, std.num.parse_i64(dp[1])?, std.num.parse_i64(dp[2])?)
+    days * 86400 + std.num.parse_i64(tp[0])? * 3600 + std.num.parse_i64(tp[1])? * 60 + std.num.parse_i64(tp[2])?
+}
+
+/// Pair START and END lines in `text` and build the report.
+priv fn report(text: str) -> str fails { std.Malformed, std.Overflow } {
+    let runs: Map<str, Run> = Map.new()
+    let jobs: Map<str, i64> = Map.new()
+    let finished: Map<str, i64> = Map.new()
+    let failed: Map<str, i64> = Map.new()
+    let longest: Map<str, i64> = Map.new()
+    let unfinished: Map<str, i64> = Map.new()
+    let stray: i64 = 0
+    for raw in text.lines() {
+        let tk = tokens(raw.trim())
+        if tk.len() == 5 && tk[2] == "START" && tk[4].starts_with("id=") {
+            let at = stamp(tk[0], tk[1])?
+            let job = tk[3].clone()
+            if !jobs.contains(job) {
+                jobs.insert(job.clone(), 0)
+            }
+            let prev = runs.remove(tk[4])
+            if prev is .Some(p) {
+                let u = unfinished.lookup(p.job) ?? 0
+                unfinished.insert(p.job.clone(), u + 1)
+            }
+            runs.insert(tk[4].clone(), Run { job: job, start: at })
+        } else if tk.len() == 5 && tk[2] == "END" && tk[3].starts_with("id=") {
+            let at = stamp(tk[0], tk[1])?
+            let got = runs.remove(tk[3])
+            if got is .Some(r) {
+                let fc = finished.lookup(r.job) ?? 0
+                finished.insert(r.job.clone(), fc + 1)
+                if tk[4] == "status=fail" {
+                    let fa = failed.lookup(r.job) ?? 0
+                    failed.insert(r.job.clone(), fa + 1)
+                }
+                let d = at - r.start
+                let cur = longest.lookup(r.job) ?? -1
+                if d > cur {
+                    longest.insert(r.job.clone(), d)
+                }
+            } else {
+                stray += 1
+            }
+        }
+    }
+    for r in runs.values_view() {
+        let u = unfinished.lookup(r.job) ?? 0
+        unfinished.insert(r.job.clone(), u + 1)
+    }
+    let names: Vec<str> = []
+    for k in jobs.keys_view() {
+        names.push(k.clone())
+    }
+    names.sort()
+    let out = ""
+    for name in names {
+        let f = finished.lookup(name) ?? 0
+        let x = failed.lookup(name) ?? 0
+        let u = unfinished.lookup(name) ?? 0
+        let l = longest.lookup(name) ?? -1
+        if l < 0 {
+            out.push("$name finished=$f failed=$x longest=- unfinished=$u\n")
+        } else {
+            out.push("$name finished=$f failed=$x longest=$l unfinished=$u\n")
+        }
+    }
+    out.push("stray ends: $stray\n")
+    out
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    try {
+        let text = std.sys.Fs.read_text("jobs.log")?
+        std.sys.Stdio.write_out(report(text)?)?
+        0
+    } catch {
+        std.sys.IoError { .. } => 1,
+        std.Malformed { .. } => 2,
+        std.Overflow {} => 2,
+    }
+}

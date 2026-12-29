@@ -1,0 +1,144 @@
+namespace app
+
+/// Every part seen, with its links to children kept as linked lists of edges.
+pub struct Plan {
+    ids: Map<str, u64>
+    names: Vec<str>
+    gross: Vec<i64>
+    stock: Vec<i64>
+    /// Edges into the part whose parent has not been settled yet.
+    waiting: Vec<u64>
+    /// First edge out of the part, or `NONE`.
+    head: Vec<u64>
+    next: Vec<u64>
+    child: Vec<u64>
+    qty: Vec<i64>
+}
+
+const NONE: u64 = 18446744073709551615
+
+pub fn Plan.new() -> Plan {
+    Plan {
+        ids: Map.new(),
+        names: [],
+        gross: [],
+        stock: [],
+        waiting: [],
+        head: [],
+        next: [],
+        child: [],
+        qty: [],
+    }
+}
+
+/// The index of `name`, adding the part when it is new.
+pub fn Plan.id(mut p: Plan, name: str) -> u64 {
+    if p.ids.get_view(name) is .Some(i) {
+        return i
+    }
+    let i = p.names.len()
+    p.ids.insert(name.clone(), i)
+    p.names.push(name.clone())
+    p.gross.push(0)
+    p.stock.push(0)
+    p.waiting.push(0)
+    p.head.push(NONE)
+    i
+}
+
+/// The data rows of a file: no header, no blank lines.
+pub fn rows(path: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let text = std.sys.Fs.read_text(path)?
+    let out: Vec<str> = []
+    let first = true
+    for line in text.lines() {
+        if !first && !line.trim().is_empty() {
+            out.push(line.clone())
+        }
+        first = false
+    }
+    out
+}
+
+pub fn load() -> Plan needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.Overflow, std.NotFound } {
+    let p = Plan.new()
+    for line in rows("bom.csv")? {
+        let a = line.split_once(",")?
+        let b = a.after.split_once(",")?
+        let parent = p.id(a.before)
+        let child = p.id(b.before)
+        let qty = std.num.parse_i64(b.after.trim())?
+        let edge = p.child.len()
+        p.child.push(child)
+        p.qty.push(qty)
+        p.next.push(p.head[parent])
+        p.head[parent] = edge
+        p.waiting[child] += 1
+    }
+    for line in rows("stock.csv")? {
+        let a = line.split_once(",")?
+        let i = p.id(a.before)
+        p.stock[i] = std.num.parse_i64(a.after.trim())?
+    }
+    for line in rows("demand.csv")? {
+        let a = line.split_once(",")?
+        let i = p.id(a.before)
+        p.gross[i] += std.num.parse_i64(a.after.trim())?
+    }
+    p
+}
+
+pub fn Plan.net(p: Plan, i: u64) -> i64 {
+    if p.gross[i] > p.stock[i] { p.gross[i] - p.stock[i] } else { 0 }
+}
+
+/// Settles parts parents first, so each part's gross need is whole before its stock is used.
+pub fn Plan.settle(mut p: Plan) {
+    let ready: Vec<u64> = []
+    for i in 0..p.names.len() {
+        if p.waiting[i] == 0 {
+            ready.push(i)
+        }
+    }
+    let at: u64 = 0
+    while at < ready.len() {
+        let i = ready[at]
+        at += 1
+        let net = p.net(i)
+        let e = p.head[i]
+        while e != NONE {
+            let c = p.child[e]
+            if net > 0 {
+                p.gross[c] += net * p.qty[e]
+            }
+            p.waiting[c] -= 1
+            if p.waiting[c] == 0 {
+                ready.push(c)
+            }
+            e = p.next[e]
+        }
+    }
+}
+
+pub fn Plan.report(p: Plan) -> str {
+    let order: Vec<u64> = []
+    for i in 0..p.names.len() {
+        if p.gross[i] > 0 {
+            order.push(i)
+        }
+    }
+    order.sort_by { a, b => p.names[a].cmp(p.names[b]) }
+    let out = ""
+    for i in order {
+        let gross = p.gross[i]
+        let net = p.net(i)
+        out.push("${p.names[i]} gross $gross stock ${gross - net} net $net\n")
+    }
+    out
+}
+
+pub fn main() needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.Overflow, std.NotFound } {
+    let p = load()?
+    p.settle()
+    std.sys.Stdio.write_out(p.report())?
+}

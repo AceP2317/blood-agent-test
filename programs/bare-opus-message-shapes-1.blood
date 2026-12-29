@@ -1,0 +1,137 @@
+namespace app
+
+// The index of the next byte `b` in `s` at or after `from`, or the length.
+fn find_byte(s: str, b: u8, from: u64) -> u64 {
+    let i = from
+    while i < s.len() && s.byte(i) != b {
+        i = i + 1
+    }
+    i
+}
+
+fn is_digit(b: u8) -> bool {
+    b >= 48 && b <= 57
+}
+
+fn shape_of(s: str) -> str {
+    let out = ""
+    let n = s.len()
+    let i: u64 = 0
+    while i < n {
+        let b = s.byte(i)
+        if b == 34 {
+            let j = find_byte(s, 34, i + 1)
+            if j < n {
+                out.push("\"*\"")
+                i = j + 1
+            } else {
+                out.push("\"")
+                i = i + 1
+            }
+        } else if is_digit(b) {
+            out.push("#")
+            while i < n && is_digit(s.byte(i)) {
+                i = i + 1
+            }
+        } else {
+            let start = i
+            while i < n && s.byte(i) != 34 && !is_digit(s.byte(i)) {
+                i = i + 1
+            }
+            out.push(s[start..i])
+        }
+    }
+    out
+}
+
+// Whether `a` comes before `b`, byte by byte.
+fn before(a: str, b: str) -> bool {
+    let i: u64 = 0
+    while i < a.len() && i < b.len() {
+        if a.byte(i) != b.byte(i) {
+            return a.byte(i) < b.byte(i)
+        }
+        i = i + 1
+    }
+    a.len() < b.len()
+}
+
+// Whether the group (`an`, `a`) is printed before the group (`bn`, `b`).
+fn ranks_before(an: i64, a: str, bn: i64, b: str) -> bool {
+    if an != bn {
+        return an > bn
+    }
+    before(a, b)
+}
+
+fn main() -> () needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let text = std.sys.Fs.read_text("app.log")?
+    // Each key is the shape, a zero byte and the level, so that comparing keys
+    // compares the shapes first and then the levels.
+    let counts: std.Map<str, i64> = std.Map.new()
+    let pos: u64 = 0
+    while pos < text.len() {
+        let end = find_byte(text, 10, pos)
+        let stop = end
+        if stop > pos && text.byte(stop - 1) == 13 {
+            stop = stop - 1
+        }
+        let line = text[pos..stop]
+        pos = end + 1
+        let a = find_byte(line, 32, 0)
+        if a < line.len() {
+            let b = find_byte(line, 32, a + 1)
+            let level = line[a + 1..b]
+            if level == "WARN" || level == "ERROR" {
+                let m = b
+                if m < line.len() {
+                    m = m + 1
+                }
+                let key = shape_of(line[m..line.len()])
+                key.push("\0")
+                key.push(level)
+                let count: i64 = counts.get(key) ?? 0
+                counts.insert(move key, count + 1)
+            }
+        }
+    }
+
+    let groups = counts.entries()
+    let out = ""
+    let last_n: i64 = 0
+    let last_key = ""
+    let printed: i64 = 0
+    while printed < 5 {
+        // The first group in printing order after the one printed last.
+        let best_n: i64 = 0
+        let best_key = ""
+        for g in groups {
+            if printed == 0 || ranks_before(last_n, last_key, g.1, g.0) {
+                if best_n == 0 || ranks_before(g.1, g.0, best_n, best_key) {
+                    best_n = g.1
+                    best_key = g.0.clone()
+                }
+            }
+        }
+        if best_n == 0 {
+            break
+        }
+        let digits = "$best_n"
+        let pad = digits.len()
+        while pad < 5 {
+            out.push(" ")
+            pad = pad + 1
+        }
+        let cut = find_byte(best_key, 0, 0)
+        out.push(digits)
+        out.push(" ")
+        out.push(best_key[cut + 1..best_key.len()])
+        out.push(" ")
+        out.push(best_key[0..cut])
+        out.push("\n")
+        last_n = best_n
+        last_key = best_key.clone()
+        printed = printed + 1
+    }
+    std.sys.Stdio.write_out(out)?
+}

@@ -1,0 +1,120 @@
+namespace app
+
+/// The parts tree: part names by id, and the `bom.csv` rows as edges.
+/// The rows of one parent are chained through `next`, starting at `first`; 0 ends a chain,
+/// and any other value is an edge index plus 1.
+pub struct Graph {
+    ids: Map<str, u64>
+    names: Vec<str>
+    first: Vec<u64>
+    parents_left: Vec<u64>
+    next: Vec<u64>
+    child: Vec<u64>
+    qty: Vec<u64>
+}
+
+priv fn intern(mut g: Graph, name: str) -> u64 {
+    if g.ids.lookup(name) is .Some(id) {
+        return id
+    }
+    let id = g.names.len()
+    g.ids.insert(name.clone(), id)
+    g.names.push(name.clone())
+    g.first.push(0)
+    g.parents_left.push(0)
+    id
+}
+
+pub fn plan(bom: str, demand: str) -> str fails { std.Malformed, std.Overflow, std.NotFound } {
+    let g = Graph { ids: Map.new(), names: [], first: [], parents_left: [], next: [], child: [], qty: [] }
+
+    let header = true
+    for line in bom.lines() {
+        let l = line.trim()
+        if header {
+            header = false
+        } else if !l.is_empty() {
+            let a = l.split_once(",")?
+            let b = a.after.split_once(",")?
+            let q = std.num.parse_u64(b.after.trim())?
+            let p = intern(mut g, a.before.trim())
+            let c = intern(mut g, b.before.trim())
+            g.next.push(g.first[p])
+            g.child.push(c)
+            g.qty.push(q)
+            g.first[p] = g.child.len()
+            g.parents_left[c] += 1
+        }
+    }
+
+    let wants: Vec<(u64, u64)> = []
+    header = true
+    for line in demand.lines() {
+        let l = line.trim()
+        if header {
+            header = false
+        } else if !l.is_empty() {
+            let a = l.split_once(",")?
+            let q = std.num.parse_u64(a.after.trim())?
+            wants.push((intern(mut g, a.before.trim()), q))
+        }
+    }
+
+    let n = g.names.len()
+    let need: Vec<u64> = Vec.filled(n, 0)
+    let level: Vec<u64> = Vec.filled(n, 0)
+    let reached: Vec<bool> = Vec.filled(n, false)
+    for w in wants {
+        need[w.0] += w.1
+        reached[w.0] = true
+    }
+
+    // Visit every part after all of its parents, so its totals are final when they are passed down.
+    let order: Vec<u64> = []
+    for i in 0..n {
+        if g.parents_left[i] == 0 {
+            order.push(i)
+        }
+    }
+    let at: u64 = 0
+    while at < order.len() {
+        let p = order[at]
+        at += 1
+        let e = g.first[p]
+        while e != 0 {
+            let c = g.child[e - 1]
+            if reached[p] {
+                need[c] += need[p] * g.qty[e - 1]
+                level[c] = std.num.max(level[c], level[p] + 1)
+                reached[c] = true
+            }
+            g.parents_left[c] -= 1
+            if g.parents_left[c] == 0 {
+                order.push(c)
+            }
+            e = g.next[e - 1]
+        }
+    }
+
+    let bought: Vec<u64> = []
+    for i in 0..n {
+        if reached[i] && g.first[i] == 0 {
+            bought.push(i)
+        }
+    }
+    bought.sort_by { a, b => g.names[a].cmp(g.names[b]) }
+
+    let out = ""
+    for i in bought {
+        out.push("${g.names[i]},${need[i]},${level[i]}\n")
+    }
+    out
+}
+
+pub fn main() fails { std.sys.IoError, std.Malformed, std.Overflow, std.NotFound } {
+    provide { std.sys.Host } {
+        let bom = std.sys.Fs.read_text("bom.csv")?
+        let demand = std.sys.Fs.read_text("demand.csv")?
+        std.sys.Stdio.write_out(plan(bom, demand)?)?
+    }
+}

@@ -1,0 +1,162 @@
+namespace app
+
+/// One row of `book.csv`: what the book says is in a bin.
+struct BookRow { part: str, bin: str, qty: i64, cost: i64 }
+
+/// One part and bin pair in `count.csv`, with its counts added together.
+struct CountRow { part: str, bin: str, total: i64 }
+
+/// One output line. `value` is the difference times the unit cost, in cents,
+/// and is only meaningful when `known` is true.
+struct Line { part: str, bin: str, book: i64, counted: i64, diff: i64, known: bool, value: i64 }
+
+/// Splits a CSV line on commas and trims each field.
+priv fn fields_of(l: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for f in l.split(",") {
+        out.push(f.trim())
+    }
+    out
+}
+
+/// Reads `book.csv` text into a map keyed by `part,bin`. The header line is skipped.
+priv fn parse_book(text: str) -> Map<str, BookRow> fails { std.Malformed, std.Overflow } {
+    let rows: Map<str, BookRow> = Map.new()
+    let header = true
+    for line in text.lines() {
+        let l = line.trim()
+        if !l.is_empty() {
+            if header {
+                header = false
+            } else {
+                let f = fields_of(l)
+                let part = f[0].clone()
+                let bin = f[1].clone()
+                let qty = std.num.parse_i64(f[2])?
+                let cost = std.num.parse_i64(f[3])?
+                let key = "${part},${bin}"
+                rows.insert(key, BookRow { part, bin, qty, cost })
+            }
+        }
+    }
+    rows
+}
+
+/// Reads `count.csv` text, adding up repeated part and bin pairs.
+priv fn parse_counts(text: str) -> Map<str, CountRow> fails { std.Malformed, std.Overflow } {
+    let rows: Map<str, CountRow> = Map.new()
+    let header = true
+    for line in text.lines() {
+        let l = line.trim()
+        if !l.is_empty() {
+            if header {
+                header = false
+            } else {
+                let f = fields_of(l)
+                let part = f[0].clone()
+                let bin = f[1].clone()
+                let qty = std.num.parse_i64(f[2])?
+                let key = "${part},${bin}"
+                let total = match rows.lookup(key) {
+                    .Some(r) => r.total + qty,
+                    .None => qty,
+                }
+                rows.insert(key, CountRow { part, bin, total })
+            }
+        }
+    }
+    rows
+}
+
+priv fn abs_i64(x: i64) -> i64 {
+    if x < 0 { -x } else { x }
+}
+
+/// Formats an amount of cents as dollars with exactly two decimal places.
+priv fn money(cents: i64) -> str {
+    let mag = abs_i64(cents)
+    let sign = if cents < 0 { "-" } else { "" }
+    let frac = mag % 100
+    let pad = if frac < 10 { "0" } else { "" }
+    "${sign}${mag / 100}.${pad}${frac}"
+}
+
+priv fn value_text(ln: Line) -> str {
+    if ln.known { money(ln.value) } else { "?" }
+}
+
+/// Order: known values before unknown ones, larger absolute value first,
+/// then part and bin in plain text order.
+priv fn compare_lines(a: Line, b: Line) -> Ordering {
+    let ka: i64 = if a.known { 0 } else { 1 }
+    let kb: i64 = if b.known { 0 } else { 1 }
+    match ka.cmp(kb) {
+        .Equal => match abs_i64(b.value).cmp(abs_i64(a.value)) {
+            .Equal => match a.part.cmp(b.part) {
+                .Equal => a.bin.cmp(b.bin),
+                o => o,
+            },
+            o => o,
+        },
+        o => o,
+    }
+}
+
+priv fn known_line(move part: str, move bin: str, book: i64, counted: i64, cost: i64) -> Line {
+    let diff = counted - book
+    Line { part, bin, book, counted, diff, known: true, value: diff * cost }
+}
+
+priv fn unknown_line(move part: str, move bin: str, counted: i64) -> Line {
+    Line { part, bin, book: 0, counted, diff: counted, known: false, value: 0 }
+}
+
+/// Builds the full report text from the two CSV texts.
+priv fn reconcile(book_text: str, count_text: str) -> str fails { std.Malformed, std.Overflow } {
+    let book = parse_book(book_text)?
+    let counts = parse_counts(count_text)?
+    let lines: Vec<Line> = []
+    let matched: i64 = 0
+    counts.for_each { key, c =>
+        match book.lookup(key) {
+            .Some(b) => {
+                matched += 1
+                if c.total != b.qty {
+                    lines.push(known_line(c.part.clone(), c.bin.clone(), b.qty, c.total, b.cost))
+                }
+            },
+            .None => {
+                if c.total != 0 {
+                    lines.push(unknown_line(c.part.clone(), c.bin.clone(), c.total))
+                }
+            },
+        }
+    }
+    lines.sort_by { a, b => compare_lines(a, b) }
+    let out = ""
+    let net: i64 = 0
+    for ln in lines {
+        if ln.known {
+            net += ln.value
+        }
+        out.push("${ln.part},${ln.bin},${ln.book},${ln.counted},${ln.diff},${value_text(ln)}\n")
+    }
+    let uncounted = book.len().to_i64() - matched
+    out.push("net ${money(net)}\n")
+    out.push("uncounted ${uncounted}\n")
+    out
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    try {
+        let book_text = std.sys.Fs.read_text("book.csv")?
+        let count_text = std.sys.Fs.read_text("count.csv")?
+        let report = reconcile(book_text, count_text)?
+        std.sys.Stdio.write_out(report)?
+        0
+    } catch {
+        std.sys.IoError { .. } => 1,
+        std.Malformed { .. } => 2,
+        std.Overflow {} => 2,
+    }
+}

@@ -1,0 +1,151 @@
+namespace app
+
+/// Rows per block in `Part.mins`.
+const BLOCK: u64 = 128
+
+@derive(Copy)
+pub struct Row { from: i64, min_qty: i64, cents: i64 }
+
+/// The price rows of one part, sorted by `from`, then `min_qty`, then file order.
+pub struct Part {
+    rows: Vec<Row>
+    /// The least `min_qty` in each block of `BLOCK` rows.
+    mins: Vec<i64>
+}
+
+/// Reads a date as a number that sorts the same way: `2027-01-31` is 20270131.
+fn parse_date(s: str) -> i64 fails { std.Malformed, std.Overflow } {
+    std.num.parse_i64(s.trim().replace("-", ""))?
+}
+
+/// Reads a price with two decimals as cents.
+fn parse_cents(s: str) -> i64 fails { std.Malformed, std.Overflow } {
+    std.num.parse_i64(s.trim().replace(".", ""))?
+}
+
+/// Writes cents with exactly two decimals.
+fn push_cents(mut out: str, cents: i64) {
+    let n = cents
+    if n < 0 {
+        out.push("-")
+        n = 0 - n
+    }
+    let whole = n / 100
+    let rest = n % 100
+    if rest < 10 {
+        out.push("$whole.0$rest")
+    } else {
+        out.push("$whole.$rest")
+    }
+}
+
+/// Sorts the rows and fills the block minimums.
+fn prepare(mut p: Part) {
+    p.rows.sort_by { a, b =>
+        match a.from.cmp(b.from) {
+            .Equal => a.min_qty.cmp(b.min_qty),
+            o => o,
+        }
+    }
+    for i in 0..p.rows.len() {
+        let q = p.rows[i].min_qty
+        if i % BLOCK == 0 {
+            p.mins.push(q)
+        } else if q < p.mins[i / BLOCK] {
+            p.mins[i / BLOCK] = q
+        }
+    }
+}
+
+/// The price in effect: the last sorted row with `from <= date` and `min_qty <= qty`.
+fn find_price(p: Part, date: i64, qty: i64) -> Option<i64> {
+    let lo: u64 = 0
+    let hi = p.rows.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if p.rows[mid].from <= date {
+            lo = mid + 1
+        } else {
+            hi = mid
+        }
+    }
+    // Rows before `end` are still candidates.
+    let end = lo
+    while end > 0 {
+        let block = (end - 1) / BLOCK
+        if p.mins[block] > qty {
+            end = block * BLOCK
+        } else {
+            let r = p.rows[end - 1]
+            if r.min_qty <= qty {
+                return .Some(r.cents)
+            }
+            end -= 1
+        }
+    }
+    .None
+}
+
+/// Prices every order and returns the whole report.
+fn solve(price_text: str, order_text: str) -> str fails { std.Malformed, std.Overflow } {
+    let ids: Map<str, u64> = Map.new()
+    let parts: Vec<Part> = []
+
+    let price_lines = price_text.lines()
+    for i in 1..price_lines.len() {
+        if !price_lines[i].trim().is_empty() {
+            let f = price_lines[i].split(",")
+            let row = Row { from: parse_date(f[1])?, min_qty: std.num.parse_i64(f[2].trim())?, cents: parse_cents(f[3])? }
+            let id = ids.lookup(f[0]) ?? parts.len()
+            if id == parts.len() {
+                ids.insert(f[0].clone(), id)
+                parts.push(Part { rows: [], mins: [] })
+            }
+            parts[id].rows.push(row)
+        }
+    }
+    for p in mut parts {
+        prepare(mut p)
+    }
+
+    let out = ""
+    let total: i64 = 0
+    let unpriced: u64 = 0
+    let order_lines = order_text.lines()
+    for i in 1..order_lines.len() {
+        if !order_lines[i].trim().is_empty() {
+            let f = order_lines[i].split(",")
+            let date = parse_date(f[2])?
+            let qty = std.num.parse_i64(f[3].trim())?
+            let price: Option<i64> = .None
+            if ids.lookup(f[1]) is .Some(id) {
+                price = find_price(parts[id], date, qty)
+            }
+            out.push(f[0])
+            out.push(",")
+            out.push(f[1])
+            if price is .Some(cents) {
+                let extended = cents * qty
+                total += extended
+                out.push(",")
+                push_cents(mut out, cents)
+                out.push(",")
+                push_cents(mut out, extended)
+                out.push("\n")
+            } else {
+                unpriced += 1
+                out.push(",none,none\n")
+            }
+        }
+    }
+    out.push("total ")
+    push_cents(mut out, total)
+    out.push("\nunpriced $unpriced\n")
+    out
+}
+
+pub fn main() needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    let price_text = std.sys.Fs.read_text("prices.csv")?
+    let order_text = std.sys.Fs.read_text("orders.csv")?
+    std.sys.Stdio.write_out(solve(price_text, order_text)?)?
+}

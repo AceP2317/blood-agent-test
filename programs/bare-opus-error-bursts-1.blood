@@ -1,0 +1,79 @@
+namespace app
+
+struct Entry {
+    service: str,
+    time: str,
+    secs: i64,
+}
+
+struct Burst {
+    service: str,
+    count: u64,
+    start: str,
+}
+
+// The number written in bytes from_..to of s.
+fn num(s: str, from_: u64, to: u64) -> i64 {
+    let n: i64 = 0
+    let i = from_
+    while i < to {
+        n = n * 10 + (s.byte(i).to_i64() - 48)
+        i = i + 1
+    }
+    return n
+}
+
+// Seconds on a continuous scale, so times compare across days, months and years.
+fn seconds(t: str) -> i64 {
+    let y = num(t, 0, 4)
+    let m = num(t, 5, 7)
+    let d = num(t, 8, 10)
+    if m <= 2 {
+        y = y - 1
+        m = m + 12
+    }
+    let days = 365 * y + y / 4 - y / 100 + y / 400 + (153 * (m - 3) + 2) / 5 + d
+    return days * 86400 + num(t, 11, 13) * 3600 + num(t, 14, 16) * 60 + num(t, 17, 19)
+}
+
+fn main() -> () needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let text = std.sys.Fs.read_text("service.log")?
+    let lines = text.split("\n")
+    let entries: Vec<Entry> = []
+    for line in lines {
+        let parts = line.trim().split(" ")
+        if parts.len() >= 3 && parts[1] == "ERROR" {
+            entries.push(Entry { service: parts[2].clone(), time: parts[0].clone(), secs: seconds(parts[0]) })
+        }
+    }
+    entries.sort_by(|a, b| a.service.cmp(b.service).then(a.secs.cmp(b.secs)))
+    let bursts: Vec<Burst> = []
+    let i = 0
+    while i < entries.len() {
+        let lo = i
+        let best = 0
+        let best_at = i
+        let j = i
+        while j < entries.len() && entries[j].service == entries[i].service {
+            while entries[j].secs - entries[lo].secs >= 60 {
+                lo = lo + 1
+            }
+            if j - lo + 1 > best {
+                best = j - lo + 1
+                best_at = lo
+            }
+            j = j + 1
+        }
+        if best >= 3 {
+            bursts.push(Burst { service: entries[i].service.clone(), count: best, start: entries[best_at].time.clone() })
+        }
+        i = j
+    }
+    bursts.sort_by(|a, b| b.count.cmp(a.count).then(a.service.cmp(b.service)))
+    if bursts.len() == 0 {
+        std.sys.Stdio.write_out("no bursts\n")?
+    }
+    for b in bursts {
+        std.sys.Stdio.write_out("${b.service} ${b.count} ${b.start}\n")?
+    }
+}

@@ -1,0 +1,145 @@
+namespace app
+
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let yy = if m <= 2 { y - 1 } else { y }
+    let era = yy / 400
+    let yoe = yy - era * 400
+    let mp = if m > 2 { m - 3 } else { m + 9 }
+    let doy = (153 * mp + 2) / 5 + d - 1
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    era * 146097 + doe - 719468
+}
+
+fn digits(s: str) -> i64 {
+    let acc: i64 = 0
+    let i: u64 = 0
+    let n = s.len()
+    while i < n {
+        let c = s.byte(i).to_i64()
+        if c >= 48 && c <= 57 {
+            acc = acc * 10 + (c - 48)
+        }
+        i = i + 1
+    }
+    acc
+}
+
+fn main() needs { std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.NotFound } {
+    let text = std.sys.Fs.read_text("receipts.csv")?
+    let lines = text.split("\n")
+    let nlines = lines.len()
+
+    let rowmi: Vec<i64> = Vec.new()
+    let rowkind: Vec<i64> = Vec.new()
+    let rowdays: Vec<i64> = Vec.new()
+
+    let i: u64 = 1
+    while i < nlines {
+        let line = lines.get(i)?
+        let f = line.split(",")
+        if f.len() >= 4 {
+            let pr = f.get(2)?.trim()
+            let rc = f.get(3)?.trim()
+            if pr.len() > 0 {
+                let pp = pr.split("-")
+                let py = digits(pp.get(0)?)
+                let pm = digits(pp.get(1)?)
+                let pd = digits(pp.get(2)?)
+                let pday = days_from_civil(py, pm, pd)
+                rowmi.push(py * 12 + pm - 1)
+                if rc.len() == 0 {
+                    rowkind.push(0)
+                    rowdays.push(0)
+                } else {
+                    let rp = rc.split("-")
+                    let ry = digits(rp.get(0)?)
+                    let rm = digits(rp.get(1)?)
+                    let rd = digits(rp.get(2)?)
+                    let rday = days_from_civil(ry, rm, rd)
+                    if rday > pday {
+                        rowkind.push(2)
+                        rowdays.push(rday - pday)
+                    } else {
+                        rowkind.push(1)
+                        rowdays.push(0)
+                    }
+                }
+            }
+        }
+        i = i + 1
+    }
+
+    let nrows = rowmi.len()
+    if nrows == 0 {
+        return
+    }
+    let mn: i64 = rowmi.get(0)?
+    let mx: i64 = mn
+    let j: u64 = 0
+    while j < nrows {
+        let v = rowmi.get(j)?
+        if v < mn { mn = v }
+        if v > mx { mx = v }
+        j = j + 1
+    }
+    let size = (mx - mn + 1).to_u64()
+
+    let cnt: Vec<i64> = Vec.new()
+    let rec: Vec<i64> = Vec.new()
+    let late: Vec<i64> = Vec.new()
+    let opn: Vec<i64> = Vec.new()
+    let worst: Vec<i64> = Vec.new()
+    let k: u64 = 0
+    while k < size {
+        cnt.push(0)
+        rec.push(0)
+        late.push(0)
+        opn.push(0)
+        worst.push(0)
+        k = k + 1
+    }
+
+    j = 0
+    while j < nrows {
+        let idx = (rowmi.get(j)? - mn).to_u64()
+        let kind = rowkind.get(j)?
+        let days = rowdays.get(j)?
+        cnt.set(idx, cnt.get(idx)? + 1)?
+        if kind == 0 {
+            opn.set(idx, opn.get(idx)? + 1)?
+        } else {
+            rec.set(idx, rec.get(idx)? + 1)?
+            if kind == 2 {
+                late.set(idx, late.get(idx)? + 1)?
+                if days > worst.get(idx)? {
+                    worst.set(idx, days)?
+                }
+            }
+        }
+        j = j + 1
+    }
+
+    let m: u64 = 0
+    while m < size {
+        if cnt.get(m)? > 0 {
+            let ym = mn + m.to_i64()
+            let y = ym / 12
+            let mo = ym % 12 + 1
+            let mos = if mo < 10 { "0$mo" } else { "$mo" }
+            let r = rec.get(m)?
+            let l = late.get(m)?
+            let o = opn.get(m)?
+            let w = worst.get(m)?
+            let pct = if r == 0 {
+                "-"
+            } else {
+                let tenths = (2 * (r - l) * 1000 + r) / (2 * r)
+                let whole = tenths / 10
+                let frac = tenths % 10
+                "$whole.$frac"
+            }
+            std.sys.Stdio.write_out("$y-$mos received=$r late=$l ontime=$pct worst=$w open=$o\n")?
+        }
+        m = m + 1
+    }
+}

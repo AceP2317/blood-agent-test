@@ -1,0 +1,147 @@
+namespace app
+
+const BASE: i64 = 1_000_000_000
+
+/// An exact amount in ten-thousandths: `hi * BASE^2 + mid * BASE + lo`, with `0 <= mid, lo < BASE`.
+@derive(Copy)
+pub struct Amount { hi: i64, mid: i64, lo: i64 }
+
+pub struct Row { vendor: str, lines: u64, total: Amount }
+
+priv fn floor_div(a: i64, b: i64) -> i64 {
+    let q = a / b
+    if a % b < 0 { q - 1 } else { q }
+}
+
+priv fn normal(hi: i64, mid: i64, lo: i64) -> Amount {
+    let c = floor_div(lo, BASE)
+    let m = mid + c
+    let d = floor_div(m, BASE)
+    Amount { hi: hi + d, mid: m - d * BASE, lo: lo - c * BASE }
+}
+
+priv fn add(a: Amount, b: Amount) -> Amount {
+    normal(a.hi + b.hi, a.mid + b.mid, a.lo + b.lo)
+}
+
+priv fn product(a: i64, b: i64) -> Amount {
+    let a1 = a / BASE
+    let a0 = a % BASE
+    let b1 = b / BASE
+    let b0 = b % BASE
+    normal(a1 * b1, a1 * b0 + a0 * b1, a0 * b0)
+}
+
+priv fn compare(a: Amount, b: Amount) -> Ordering {
+    if a.hi != b.hi { return a.hi.cmp(b.hi) }
+    if a.mid != b.mid { return a.mid.cmp(b.mid) }
+    a.lo.cmp(b.lo)
+}
+
+/// A price with up to four decimal places, in ten-thousandths.
+priv fn parse_price(s: str) -> i64 fails { std.Malformed, std.Overflow } {
+    let digits = ""
+    let places: u64 = 0
+    let seen = false
+    for part in s.split(".") {
+        digits.push(part)
+        if seen { places = part.len() }
+        seen = true
+    }
+    while places < 4 {
+        digits.push("0")
+        places += 1
+    }
+    std.num.parse_i64(digits)?
+}
+
+priv fn push_padded(mut out: str, n: i64) {
+    let limit: i64 = BASE / 10
+    while limit > 1 && n < limit {
+        out.push("0")
+        limit = limit / 10
+    }
+    out.push("$n")
+}
+
+/// Two decimal places, half a cent rounded up.
+priv fn money(a: Amount) -> str {
+    let negative = a.hi < 0
+    let r = if negative { normal(-a.hi, -a.mid, 49 - a.lo) } else { normal(a.hi, a.mid, a.lo + 50) }
+    let digits = ""
+    push_padded(mut digits, r.hi)
+    push_padded(mut digits, r.mid)
+    push_padded(mut digits, r.lo)
+    // The last two digits are below a cent.
+    let end = digits.len() - 2
+    let point = end - 2
+    let start: u64 = 0
+    while start + 1 < point && digits.byte(start) == '0' {
+        start += 1
+    }
+    let whole = digits[start..point]
+    let cents = digits[point..end]
+    let sign = if negative && !(whole == "0" && cents == "00") { "-" } else { "" }
+    "$sign$whole.$cents"
+}
+
+priv fn report(text: str) -> str fails { std.Malformed, std.Overflow } {
+    let rows: Vec<Row> = []
+    let index: Map<str, u64> = Map.new()
+    let count: u64 = 0
+    let sum = Amount { hi: 0, mid: 0, lo: 0 }
+    let header = true
+    for line in text.lines() {
+        if line.trim().is_empty() { continue }
+        if header {
+            header = false
+            continue
+        }
+        let f = line.split(",")
+        if f[5].trim() != "open" { continue }
+        let vendor = f[2].trim()
+        let value = product(std.num.parse_i64(f[3].trim())?, parse_price(f[4].trim())?)
+        count += 1
+        sum = add(sum, value)
+        if index.lookup(vendor) is .Some(i) {
+            rows[i].lines += 1
+            rows[i].total = add(rows[i].total, value)
+        } else {
+            index.insert(vendor.clone(), rows.len())
+            rows.push(Row { vendor: vendor.clone(), lines: 1, total: value })
+        }
+    }
+    rows.sort_by { a, b =>
+        match compare(b.total, a.total) {
+            .Equal => a.vendor.cmp(b.vendor),
+            o => o,
+        }
+    }
+    let out = ""
+    for r in rows {
+        out.push("${r.vendor},${r.lines},${money(r.total)}\n")
+    }
+    out.push("TOTAL,$count,${money(sum)}\n")
+    out
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    try {
+        let text = std.sys.Fs.read_text("lines.csv")?
+        std.sys.Stdio.write_out(report(text)?)?
+        0
+    } catch {
+        std.sys.IoError { path: p, .. } => {
+            std.sys.Stdio.eprintln("I/O error: $p")
+            1
+        },
+        std.Malformed { .. } => {
+            std.sys.Stdio.eprintln("malformed input")
+            2
+        },
+        std.Overflow {} => {
+            std.sys.Stdio.eprintln("number too large")
+            2
+        },
+    }
+}

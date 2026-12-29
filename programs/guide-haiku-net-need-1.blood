@@ -1,0 +1,171 @@
+namespace app
+
+// Rows after the header line, trimmed, with blank lines dropped.
+priv fn data_lines(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let header = true
+    for line in text.lines() {
+        if header {
+            header = false
+        } else {
+            let t = line.trim()
+            if !t.is_empty() {
+                out.push(t)
+            }
+        }
+    }
+    out
+}
+
+// Field `i` of a split row, trimmed. A short row is malformed.
+priv fn field(cols: Vec<str>, i: u64) -> str fails { std.Malformed } {
+    if i >= cols.len() {
+        fail std.Malformed { at: i }
+    }
+    cols[i].trim()
+}
+
+// Every part name in the three files, sorted, each one once.
+priv fn all_names(bom: Vec<str>, stock: Vec<str>, demand: Vec<str>) -> Vec<str> fails { std.Malformed } {
+    let seen: Set<str> = Set.new()
+    for line in bom {
+        let cols = line.split(",")
+        let _ = seen.insert(field(cols, 0)?)
+        let _ = seen.insert(field(cols, 1)?)
+    }
+    for line in stock {
+        let cols = line.split(",")
+        let _ = seen.insert(field(cols, 0)?)
+    }
+    for line in demand {
+        let cols = line.split(",")
+        let _ = seen.insert(field(cols, 0)?)
+    }
+    let names: Vec<str> = []
+    for name in seen.items_view() {
+        names.push(name.clone())
+    }
+    names.sort()
+    names
+}
+
+/// The report for the texts of bom.csv, stock.csv and demand.csv.
+/// Parts are numbered in name order, so the ids come out sorted.
+pub fn solve(bom: str, stock: str, demand: str) -> str fails { std.Malformed, std.NotFound, std.Overflow } {
+    let bom_rows = data_lines(bom)
+    let stock_rows = data_lines(stock)
+    let demand_rows = data_lines(demand)
+    let names = all_names(bom_rows, stock_rows, demand_rows)?
+    let n = names.len()
+
+    let ids: Map<str, u64> = Map.new()
+    for i in 0..n {
+        ids.insert(names[i].clone(), i)
+    }
+
+    // Each bom row is one edge parent -> child. Edges leaving a part form a
+    // linked list through `nxt`, starting at `head`. `indeg` counts the rows
+    // going into a part, so duplicate rows count separately, which adds them up.
+    let head: Vec<u64> = Vec.filled(n, std.u64.MAX)
+    let nxt: Vec<u64> = []
+    let echild: Vec<u64> = []
+    let eqty: Vec<i64> = []
+    let indeg: Vec<u64> = Vec.filled(n, 0)
+    for line in bom_rows {
+        let cols = line.split(",")
+        let p = ids.get(field(cols, 0)?)?
+        let c = ids.get(field(cols, 1)?)?
+        let q = std.num.parse_i64(field(cols, 2)?)?
+        let e: u64 = echild.len()
+        echild.push(c)
+        eqty.push(q)
+        nxt.push(head[p])
+        head[p] = e
+        indeg[c] = indeg[c] + 1
+    }
+
+    let stock_v: Vec<i64> = Vec.filled(n, 0)
+    for line in stock_rows {
+        let cols = line.split(",")
+        let id = ids.get(field(cols, 0)?)?
+        stock_v[id] = std.num.parse_i64(field(cols, 1)?)?
+    }
+
+    // Gross need starts as the demand. A part's gross is complete once all
+    // its parents are done, so it is handled in topological order (Kahn).
+    let gross: Vec<i64> = Vec.filled(n, 0)
+    for line in demand_rows {
+        let cols = line.split(",")
+        let id = ids.get(field(cols, 0)?)?
+        let q = std.num.parse_i64(field(cols, 1)?)?
+        gross[id] = gross[id] + q
+    }
+
+    let order: Vec<u64> = []
+    for u in 0..n {
+        if indeg[u] == 0 {
+            order.push(u)
+        }
+    }
+    let i: u64 = 0
+    while i < order.len() {
+        let u = order[i]
+        i += 1
+        let net = gross[u] - stock_v[u]
+        let nn: i64 = if net > 0 { net } else { 0 }
+        let e = head[u]
+        while e != std.u64.MAX {
+            let c = echild[e]
+            gross[c] = gross[c] + nn * eqty[e]
+            indeg[c] = indeg[c] - 1
+            if indeg[c] == 0 {
+                order.push(c)
+            }
+            e = nxt[e]
+        }
+    }
+
+    let out = std.bytes.Bytes.new()
+    for id in 0..n {
+        let g = gross[id]
+        if g > 0 {
+            let net = g - stock_v[id]
+            let nn: i64 = if net > 0 { net } else { 0 }
+            let used = g - nn
+            out.push_str(names[id])
+            out.push_str(" gross ")
+            out.push_i64(g)
+            out.push_str(" stock ")
+            out.push_i64(used)
+            out.push_str(" net ")
+            out.push_i64(nn)
+            out.push_byte('\n')
+        }
+    }
+    out.to_str()?
+}
+
+/// Reads the three CSV files from the folder the program runs in and prints the report.
+pub fn main() fails { std.sys.IoError, std.Malformed, std.NotFound, std.Overflow } {
+    provide { std.sys.Host } {
+        let bom = std.sys.Fs.read_text("bom.csv")?
+        let stock = std.sys.Fs.read_text("stock.csv")?
+        let demand = std.sys.Fs.read_text("demand.csv")?
+        std.sys.Stdio.write_out(solve(bom, stock, demand)?)?
+    }
+}
+
+test "worked example from the task" {
+    let bom = "parent,child,qty\nCART,WHEEL,4\nWHEEL,BOLT,5\nWHEEL,TIRE,1\nCART,BOLT,8\nCART,FRAME,1\nFRAME,TUBE,3\nFRAME,BOLT,2\n"
+    let stock = "part,on_hand\nCART,1\nWHEEL,3\nFRAME,9\nBOLT,40\nPANEL,5\n"
+    let demand = "part,qty\nCART,2\nCART,1\nWHEEL,1\nLABEL,7\n"
+    let want = "BOLT gross 46 stock 40 net 6\nCART gross 3 stock 1 net 2\nFRAME gross 2 stock 2 net 0\nLABEL gross 7 stock 0 net 7\nTIRE gross 6 stock 0 net 6\nWHEEL gross 9 stock 3 net 6\n"
+    assert solve(bom, stock, demand)? == want
+}
+
+test "duplicate rows add up and empty demand gives nothing" {
+    let bom = "parent,child,qty\nA,B,2\nA,B,3\n"
+    let stock = "part,on_hand\nB,1\n"
+    assert solve(bom, stock, "part,qty\nA,1\n")? == "A gross 1 stock 0 net 1\nB gross 5 stock 1 net 4\n"
+    assert solve(bom, stock, "part,qty\n")? == ""
+}

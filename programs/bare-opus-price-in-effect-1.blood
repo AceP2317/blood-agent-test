@@ -1,0 +1,118 @@
+namespace app
+
+struct Row {
+    part: i64,
+    from: str,
+    min_qty: i64,
+    price: i64,
+    idx: i64,
+}
+
+fn row_cmp(a: Row, b: Row) -> Ordering {
+    if a.part != b.part { return a.part.cmp(b.part) }
+    if a.from != b.from { return a.from.cmp(b.from) }
+    if a.min_qty != b.min_qty { return a.min_qty.cmp(b.min_qty) }
+    return a.idx.cmp(b.idx)
+}
+
+// Formats an amount in cents.
+fn money(v: i64) -> str {
+    let sign = ""
+    let a = v
+    if v < 0 {
+        sign = "-"
+        a = 0 - v
+    }
+    let c = a % 100
+    let pad = ""
+    if c < 10 { pad = "0" }
+    return "${sign}${a / 100}.${pad}${c}"
+}
+
+fn solve(t: str, ot: str) -> str fails { std.Malformed, std.Overflow } {
+    let ids: Map<str, i64> = Map.new()
+    let rows: Vec<Row> = []
+    let n: i64 = 0
+    for line in t.split("\n") {
+        let f = line.trim().split(",")
+        if n > 0 && f.len() >= 4 {
+            let id: i64 = ids.get(f[0]) ?? -1
+            if id < 0 {
+                id = n
+                ids.insert(f[0].clone(), id)
+            }
+            let q = std.num.parse_i64(f[2])?
+            let p = std.num.parse_i64(f[3].replace(".", ""))?
+            rows.push(Row { part: id, from: f[1].clone(), min_qty: q, price: p, idx: n })
+        }
+        n = n + 1
+    }
+    rows.sort_by(|a, b| row_cmp(a, b))
+
+    // Smallest min_qty in each block of 128 sorted rows, to skip blocks quickly.
+    let mins: Vec<i64> = []
+    let k: u64 = 0
+    for r in rows {
+        if k % 128 == 0 {
+            mins.push(r.min_qty)
+        } else {
+            let b = k / 128
+            if r.min_qty < mins[b] { mins[b] = r.min_qty }
+        }
+        k = k + 1
+    }
+
+    let out: Vec<str> = []
+    let total: i64 = 0
+    let unpriced: i64 = 0
+    n = 0
+    for line in ot.split("\n") {
+        let f = line.trim().split(",")
+        if n > 0 && f.len() >= 4 {
+            let id: i64 = ids.get(f[1]) ?? -1
+            let q = std.num.parse_i64(f[3])?
+            // Count of rows ordered at or before (part, date).
+            let lo: u64 = 0
+            let hi: u64 = k
+            while lo < hi {
+                let mid = (lo + hi) / 2
+                let before = rows[mid].part < id
+                if rows[mid].part == id { before = rows[mid].from <= f[2] }
+                if before { lo = mid + 1 } else { hi = mid }
+            }
+            // The rightmost earlier row of the part that the quantity reaches.
+            // `i` is one past the row being looked at.
+            let i = lo
+            let found = false
+            while i > 0 && !found {
+                if i % 128 == 0 && mins[i / 128 - 1] > q {
+                    i = i - 128
+                } else if rows[i - 1].part != id {
+                    i = 0
+                } else if rows[i - 1].min_qty <= q {
+                    found = true
+                } else {
+                    i = i - 1
+                }
+            }
+            if found {
+                let p = rows[i - 1].price
+                let e = p * q
+                total = total + e
+                out.push("${f[0]},${f[1]},${money(p)},${money(e)}\n")
+            } else {
+                unpriced = unpriced + 1
+                out.push("${f[0]},${f[1]},none,none\n")
+            }
+        }
+        n = n + 1
+    }
+    out.push("total ${money(total)}\nunpriced ${unpriced}\n")
+    return std.text.join(out, "")
+}
+
+fn main() -> () needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    let prices = std.sys.Fs.read_text("prices.csv")?
+    let orders = std.sys.Fs.read_text("orders.csv")?
+    std.sys.Stdio.write_out(solve(prices, orders)?)?
+}

@@ -1,0 +1,103 @@
+namespace app
+
+pub struct Entry { level: str, shape: Vec<u8>, count: u64 }
+
+/// The message with quoted names turned into `"*"` and digit runs into `#`.
+priv fn shape_of(msg: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let n = msg.len()
+    let i: u64 = 0
+    while i < n {
+        let c = msg[i]
+        if c == '"' {
+            let close = std.bytes.find_byte(msg, i + 1, n, '"')
+            out.push('"')
+            if close < n {
+                out.push('*')
+                out.push('"')
+                i = close + 1
+            } else {
+                i += 1
+            }
+        } else if c >= '0' && c <= '9' {
+            out.push('#')
+            while i < n && msg[i] >= '0' && msg[i] <= '9' {
+                i += 1
+            }
+        } else {
+            out.push(c)
+            i += 1
+        }
+    }
+    out
+}
+
+priv fn tally(mut m: Map<Vec<u8>, u64>, msg: [u8]) {
+    let shape = shape_of(msg)
+    let old = m.lookup(shape) ?? 0
+    m.insert(move shape, old + 1)
+}
+
+priv fn collect(m: Map<Vec<u8>, u64>, level: str, mut into: Vec<Entry>) {
+    m.for_each { shape, count =>
+        into.push(Entry { level: level.clone(), shape: shape.clone(), count })
+    }
+}
+
+priv fn report(data: [u8]) -> std.bytes.Bytes {
+    let warns: Map<Vec<u8>, u64> = Map.new()
+    let errors: Map<Vec<u8>, u64> = Map.new()
+    let at: u64 = 0
+    while at < data.len() {
+        let nl = std.bytes.find_byte(data, at, data.len(), '\n')
+        let end = if nl > at && data[nl - 1] == '\r' { nl - 1 } else { nl }
+        let sp = std.bytes.find_byte(data, at, end, ' ')
+        if sp + 1 < end {
+            let sp2 = std.bytes.find_byte(data, sp + 1, end, ' ')
+            let from = if sp2 < end { sp2 + 1 } else { end }
+            let first = data[sp + 1]
+            if first == 'W' {
+                tally(mut warns, data[from..end])
+            } else if first == 'E' {
+                tally(mut errors, data[from..end])
+            }
+        }
+        at = nl + 1
+    }
+    let all: Vec<Entry> = []
+    // ERROR sorts before WARN.
+    collect(errors, "ERROR", mut all)
+    collect(warns, "WARN", mut all)
+    all.sort_by { a, b =>
+        match b.count.cmp(a.count) {
+            .Equal => match a.shape.cmp(b.shape) {
+                .Equal => a.level.cmp(b.level),
+                o => o,
+            },
+            o => o,
+        }
+    }
+    let out = std.bytes.Bytes.new()
+    for i in 0..std.num.min(all.len(), 5) {
+        let num = "${all[i].count}"
+        for _ in num.len()..std.num.max(num.len(), 5) {
+            out.push_byte(' ')
+        }
+        out.push_str(num)
+        out.push_byte(' ')
+        out.push_str(all[i].level)
+        out.push_byte(' ')
+        out.push_bytes(all[i].shape)
+        out.push_byte('\n')
+    }
+    out
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let data = std.sys.Fs.read("app.log")?
+    let out = report(data)
+    if !out.is_empty() {
+        std.sys.Stdio.write_out(out)?
+    }
+    0
+}

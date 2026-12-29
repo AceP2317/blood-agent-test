@@ -1,0 +1,79 @@
+namespace app
+
+struct Job {
+    started: i64,
+    finished: i64,
+    failed: i64,
+    longest: i64,
+}
+
+struct Run {
+    name: str,
+    start: i64,
+}
+
+fn num(s: str) -> i64 fails { std.Malformed, std.Overflow } {
+    s.parse_i64()?
+}
+
+// Days since a fixed day, proleptic Gregorian.
+fn days(y0: i64, m: i64, d: i64) -> i64 {
+    let y: i64 = if m <= 2 { y0 - 1 } else { y0 }
+    let mp: i64 = if m <= 2 { m + 9 } else { m - 3 }
+    y * 365 + y / 4 - y / 100 + y / 400 + (mp * 153 + 2) / 5 + d
+}
+
+fn seconds(date: str, time: str) -> i64 fails { std.Malformed, std.Overflow } {
+    let d = date.split("-")
+    let t = time.split(":")
+    let dd = days(num(d[0])?, num(d[1])?, num(d[2])?)
+    dd * 86400 + num(t[0])? * 3600 + num(t[1])? * 60 + num(t[2])?
+}
+
+fn main() -> () needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.Overflow, std.NotFound } {
+    let text = std.sys.Fs.read_text("jobs.log")?
+    let jobs: Map<str, Job> = Map.new()
+    let going: Map<str, Run> = Map.new()
+    let stray: i64 = 0
+    for raw in text.split("\n") {
+        let line = raw.trim()
+        let parts = line.split(" ")
+        if parts.len() >= 5 && parts[2] == "START" && parts[4].starts_with("id=") {
+            let name = parts[3]
+            let at = seconds(parts[0], parts[1])?
+            let job = jobs.get(name) ?? Job { started: 0, finished: 0, failed: 0, longest: 0 }
+            job.started = job.started + 1
+            jobs.insert(name.clone(), job)
+            // A run still going under this number is replaced, so it never finishes.
+            going.insert(parts[4].clone(), Run { name: name.clone(), start: at })
+        } else if parts.len() >= 5 && parts[2] == "END" && parts[3].starts_with("id=") {
+            let at = seconds(parts[0], parts[1])?
+            if going.contains(parts[3]) {
+                let run = going.get(parts[3])?
+                going.remove(parts[3])
+                let job = jobs.get(run.name)?
+                job.finished = job.finished + 1
+                if parts[4] == "status=fail" {
+                    job.failed = job.failed + 1
+                }
+                if at - run.start > job.longest {
+                    job.longest = at - run.start
+                }
+                jobs.insert(run.name.clone(), job)
+            } else {
+                stray = stray + 1
+            }
+        }
+    }
+    let names = jobs.keys()
+    names.sort()
+    let out = "".clone()
+    for name in names {
+        let job = jobs.get(name)?
+        let longest = if job.finished == 0 { "-" } else { "${job.longest}" }
+        let unfinished = job.started - job.finished
+        out.push("${name} finished=${job.finished} failed=${job.failed} longest=${longest} unfinished=${unfinished}\n")
+    }
+    out.push("stray ends: ${stray}\n")
+    std.sys.Stdio.write_out(out)?
+}

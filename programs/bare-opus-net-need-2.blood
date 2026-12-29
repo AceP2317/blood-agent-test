@@ -1,0 +1,123 @@
+namespace app
+
+fn main() -> () needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.Overflow, std.NotFound } {
+    let bom_text: str = std.sys.Fs.read_text("bom.csv")?
+    let stock_text: str = std.sys.Fs.read_text("stock.csv")?
+    let demand_text: str = std.sys.Fs.read_text("demand.csv")?
+    // Every part mention in file order: bom rows give two, stock and demand rows one.
+    let refs: std.Vec<str> = std.Vec.new()
+    let bom_qty: std.Vec<i64> = std.Vec.new()
+    let stock_qty: std.Vec<i64> = std.Vec.new()
+    let demand_qty: std.Vec<i64> = std.Vec.new()
+
+    let first: bool = true
+    for line in std.text.lines(bom_text) {
+        if !first && line.trim().len() > 0 {
+            let f = std.text.split(line, ",")
+            refs.push(f[0].clone())
+            refs.push(f[1].clone())
+            bom_qty.push(std.num.parse_i64(f[2].trim())?)
+        }
+        first = false
+    }
+    first = true
+    for line in std.text.lines(stock_text) {
+        if !first && line.trim().len() > 0 {
+            let f = std.text.split(line, ",")
+            refs.push(f[0].clone())
+            stock_qty.push(std.num.parse_i64(f[1].trim())?)
+        }
+        first = false
+    }
+    first = true
+    for line in std.text.lines(demand_text) {
+        if !first && line.trim().len() > 0 {
+            let f = std.text.split(line, ",")
+            refs.push(f[0].clone())
+            demand_qty.push(std.num.parse_i64(f[1].trim())?)
+        }
+        first = false
+    }
+
+    // Number the parts in ascending order of name.
+    let sorted: std.Vec<str> = refs.clone()
+    sorted.sort()
+    let names: std.Vec<str> = std.Vec.new()
+    let ids: std.Map<str, u64> = std.Map.new()
+    for s in sorted {
+        if !ids.contains(s) {
+            ids.insert(s.clone(), names.len())
+            names.push(s.clone())
+        }
+    }
+    let rid: std.Vec<u64> = std.Vec.new()
+    for s in refs {
+        rid.push(ids.get(s)?)
+    }
+
+    let n: u64 = names.len()
+    let edges: u64 = bom_qty.len()
+    let gross: std.Vec<i64> = std.Vec.new()
+    let stock: std.Vec<i64> = std.Vec.new()
+    let net: std.Vec<i64> = std.Vec.new()
+    let waiting: std.Vec<u64> = std.Vec.new()
+    // Linked list of the bom rows of each parent; `edges` marks the end.
+    let head: std.Vec<u64> = std.Vec.new()
+    let next: std.Vec<u64> = std.Vec.new()
+    for i in 0..n {
+        gross.push(0)
+        stock.push(0)
+        net.push(0)
+        waiting.push(0)
+        head.push(edges)
+    }
+    for e in 0..edges {
+        let p: u64 = rid[2 * e]
+        let c: u64 = rid[2 * e + 1]
+        next.push(head[p])
+        head[p] = e
+        waiting[c] += 1
+    }
+    let base: u64 = 2 * edges
+    for i in 0..stock_qty.len() {
+        stock[rid[base + i]] = stock_qty[i]
+    }
+    base += stock_qty.len()
+    for i in 0..demand_qty.len() {
+        gross[rid[base + i]] += demand_qty[i]
+    }
+
+    // Parents before children, so each gross need is complete when it is used.
+    let queue: std.Vec<u64> = std.Vec.new()
+    for i in 0..n {
+        if waiting[i] == 0 {
+            queue.push(i)
+        }
+    }
+    let at: u64 = 0
+    while at < queue.len() {
+        let p: u64 = queue[at]
+        at += 1
+        if gross[p] > stock[p] {
+            net[p] = gross[p] - stock[p]
+        }
+        let e: u64 = head[p]
+        while e < edges {
+            let c: u64 = rid[2 * e + 1]
+            gross[c] += net[p] * bom_qty[e]
+            waiting[c] -= 1
+            if waiting[c] == 0 {
+                queue.push(c)
+            }
+            e = next[e]
+        }
+    }
+
+    let out: std.Vec<str> = std.Vec.new()
+    for i in 0..n {
+        if gross[i] > 0 {
+            out.push("${names[i]} gross ${gross[i]} stock ${gross[i] - net[i]} net ${net[i]}\n")
+        }
+    }
+    std.sys.Stdio.write_out(std.text.join(out, ""))?
+}

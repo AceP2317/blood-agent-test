@@ -1,0 +1,147 @@
+namespace app
+
+/// One part and bin pair, from the book, the count or both.
+pub struct Item {
+    part: str,
+    bin: str,
+    in_book: bool,
+    book: i64,
+    cost: i64,
+    was_counted: bool,
+    counted: i64,
+}
+
+priv fn Item.diff(x: Item) -> i64 { x.counted - x.book }
+
+priv fn Item.value(x: Item) -> i64 { (x.counted - x.book) * x.cost }
+
+priv fn by_name(a: Item, b: Item) -> Ordering {
+    match std.text.cmp(a.part, b.part) {
+        .Equal => std.text.cmp(a.bin, b.bin),
+        o => o,
+    }
+}
+
+/// Known values first, the greatest absolute value first, then by part and bin.
+priv fn by_rank(a: Item, b: Item) -> Ordering {
+    if a.in_book != b.in_book {
+        return if a.in_book { Ordering.Less } else { Ordering.Greater }
+    }
+    if a.in_book {
+        let av = a.value().unsigned_abs()
+        let bv = b.value().unsigned_abs()
+        if av > bv { return .Less }
+        if av < bv { return .Greater }
+    }
+    by_name(a, b)
+}
+
+/// Appends `cents` as dollars with two decimal places.
+priv fn push_money(mut out: str, cents: i64) {
+    let size = cents.unsigned_abs()
+    let whole = size / 100
+    let rest = size % 100
+    if cents < 0 { out.push("-") }
+    out.push("$whole.")
+    if rest < 10 { out.push("0") }
+    out.push("$rest")
+}
+
+/// The report for the texts of `book.csv` and `count.csv`.
+pub fn report(book: str, count: str) -> str fails { std.Malformed, std.Overflow } {
+    let items: Vec<Item> = []
+    let index: Map<str, u64> = Map.new()
+    let header = true
+    for line in book.lines() {
+        if header {
+            header = false
+            continue
+        }
+        if line.is_empty() { continue }
+        let f = line.split(",")
+        index.insert("${f[0]},${f[1]}", items.len())
+        items.push(Item {
+            part: f[0].clone(),
+            bin: f[1].clone(),
+            in_book: true,
+            book: std.num.parse_i64(f[2])?,
+            cost: std.num.parse_i64(f[3])?,
+            was_counted: false,
+            counted: 0,
+        })
+    }
+    header = true
+    for line in count.lines() {
+        if header {
+            header = false
+            continue
+        }
+        if line.is_empty() { continue }
+        let f = line.split(",")
+        let qty = std.num.parse_i64(f[2])?
+        let key = "${f[0]},${f[1]}"
+        if index.lookup(key) is .Some(i) {
+            items[i].counted += qty
+            items[i].was_counted = true
+        } else {
+            index.insert(move key, items.len())
+            items.push(Item {
+                part: f[0].clone(),
+                bin: f[1].clone(),
+                in_book: false,
+                book: 0,
+                cost: 0,
+                was_counted: true,
+                counted: qty,
+            })
+        }
+    }
+
+    items.sort_by { a, b => by_rank(a, b) }
+    let out = ""
+    let net: i64 = 0
+    let uncounted: u64 = 0
+    for x in items {
+        if !x.was_counted {
+            uncounted += 1
+            continue
+        }
+        let diff = x.diff()
+        if diff == 0 { continue }
+        out.push("${x.part},${x.bin},${x.book},${x.counted},$diff,")
+        if x.in_book {
+            let value = x.value()
+            net += value
+            push_money(mut out, value)
+        } else {
+            out.push("?")
+        }
+        out.push("\n")
+    }
+    out.push("net ")
+    push_money(mut out, net)
+    out.push("\nuncounted $uncounted\n")
+    out
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    try {
+        let book = std.sys.Fs.read_text("book.csv")?
+        let count = std.sys.Fs.read_text("count.csv")?
+        std.sys.Stdio.write_out(report(book, count)?)?
+        0
+    } catch {
+        std.sys.IoError { path, .. } => {
+            std.sys.Stdio.eprintln("I/O error: $path")
+            1
+        },
+        std.Malformed { .. } => {
+            std.sys.Stdio.eprintln("malformed input")
+            2
+        },
+        std.Overflow {} => {
+            std.sys.Stdio.eprintln("number out of range")
+            2
+        },
+    }
+}

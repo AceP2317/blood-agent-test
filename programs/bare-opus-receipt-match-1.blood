@@ -1,0 +1,78 @@
+namespace app
+
+fn money(c: i64) -> str {
+    let neg = c < 0
+    let a = if neg { 0 - c } else { c }
+    let d = a / 100
+    let r = a % 100
+    let s = if neg { "-" } else { "" }
+    if r < 10 { "${s}${d}.0${r}" } else { "${s}${d}.${r}" }
+}
+
+fn main() -> () needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    // Quantity left per (po, line); iterates by po as text, then line as a number.
+    let left: std.BTreeMap<(str, i64), i64> = std.BTreeMap.new()
+
+    let receipts = std.sys.Fs.read_text("receipts.csv")?
+    let first = true
+    for raw in std.text.split(receipts, "\n") {
+        let row = std.text.trim(raw)
+        if first {
+            first = false
+        } else if row != "" {
+            let f = std.text.split(row, ",")
+            let line = std.text.parse_i64(f[1])?
+            let qty = std.text.parse_i64(f[2])?
+            let have = left.get_cloned((f[0].clone(), line)) ?? 0
+            left.insert((f[0].clone(), line), have + qty)
+        }
+    }
+
+    let matched_n: i64 = 0
+    let matched_c: i64 = 0
+    let short_n: i64 = 0
+    let short_c: i64 = 0
+    let none_n: i64 = 0
+    let none_c: i64 = 0
+
+    let invoices = std.sys.Fs.read_text("invoices.csv")?
+    first = true
+    for raw in std.text.split(invoices, "\n") {
+        let row = std.text.trim(raw)
+        if first {
+            first = false
+        } else if row != "" {
+            let f = std.text.split(row, ",")
+            let line = std.text.parse_i64(f[2])?
+            let qty = std.text.parse_i64(f[3])?
+            let cents = std.text.parse_i64(f[4])?
+            let have = left.get_cloned((f[1].clone(), line)) ?? 0
+            if have <= 0 {
+                none_n = none_n + 1
+                none_c = none_c + cents
+                std.sys.Stdio.write_out("${f[0]}: no receipt\n")?
+            } else if have >= qty {
+                matched_n = matched_n + 1
+                matched_c = matched_c + cents
+                left.insert((f[1].clone(), line), have - qty)
+                std.sys.Stdio.write_out("${f[0]}: matched\n")?
+            } else {
+                short_n = short_n + 1
+                short_c = short_c + cents
+                left.insert((f[1].clone(), line), 0)
+                std.sys.Stdio.write_out("${f[0]}: short ${qty - have}\n")?
+            }
+        }
+    }
+
+    std.sys.Stdio.write_out("matched ${matched_n} ${money(matched_c)}\n")?
+    std.sys.Stdio.write_out("short ${short_n} ${money(short_c)}\n")?
+    std.sys.Stdio.write_out("no receipt ${none_n} ${money(none_c)}\n")?
+
+    for (k, q) in left.entries_cloned() {
+        if q > 0 {
+            let (po, line) = k
+            std.sys.Stdio.write_out("left ${po} ${line} ${q}\n")?
+        }
+    }
+}

@@ -1,0 +1,4 @@
+# What the runner makes on your own PC.
+runs/
+.cache/
+__pycache__/

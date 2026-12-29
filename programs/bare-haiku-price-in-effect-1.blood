@@ -1,0 +1,151 @@
+namespace app
+
+// Parses the digits of a string into an integer, skipping every other character.
+// "2027-01-31" gives 20270131; "12" gives 12.
+fn parse_int(s: str) -> i64 {
+    let n: i64 = 0
+    let i = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b >= 48 && b <= 57 {
+            n = n * 10 + (b.to_i64() - 48)
+        }
+        i = i + 1
+    }
+    n
+}
+
+// Parses a price such as "3.00" into cents. Keeps at most two decimals and pads to two.
+fn parse_cents(s: str) -> i64 {
+    let n: i64 = 0
+    let frac: i64 = 0
+    let seen_dot = false
+    let i = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == 46 {
+            seen_dot = true
+        } else if b >= 48 && b <= 57 {
+            let d: i64 = b.to_i64() - 48
+            if !seen_dot {
+                n = n * 10 + d
+            } else if frac < 2 {
+                n = n * 10 + d
+                frac = frac + 1
+            }
+        }
+        i = i + 1
+    }
+    while frac < 2 {
+        n = n * 10
+        frac = frac + 1
+    }
+    n
+}
+
+// Formats an amount in cents as "whole.frac" with exactly two decimals.
+fn money(c: i64) -> str {
+    let whole = c / 100
+    let frac = c % 100
+    if frac < 10 {
+        return "${whole}.0${frac}"
+    }
+    return "${whole}.${frac}"
+}
+
+fn main() needs { std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let ptext = std.sys.Fs.read_text("prices.csv")?
+    let otext = std.sys.Fs.read_text("orders.csv")?
+    let plines = ptext.lines()
+    let olines = otext.lines()
+
+    // Price rows, stored in file order. Rows of one part are chained in a linked list.
+    // Links are row numbers as i64, with -1 meaning "none".
+    let groups: Map<str, i64> = Map.new()
+    let ngroups: i64 = 0
+    let head: Vec<i64> = Vec.new()
+    let pfrom: Vec<i64> = Vec.new()
+    let pminq: Vec<i64> = Vec.new()
+    let pcents: Vec<i64> = Vec.new()
+    let pnext: Vec<i64> = Vec.new()
+
+    let i = 1
+    while i < plines.len() {
+        let line = plines[i].trim()
+        if line.len() > 0 {
+            let f = line.split(",")
+            let key = f[0].trim()
+            let g = groups.get(key) ?? -1
+            if g < 0 {
+                groups.insert(key, ngroups)
+                g = ngroups
+                ngroups = ngroups + 1
+                head.push(-1)
+            }
+            let r: i64 = pfrom.len().to_i64()
+            pfrom.push(parse_int(f[1].trim()))
+            pminq.push(parse_int(f[2].trim()))
+            pcents.push(parse_cents(f[3].trim()))
+            pnext.push(head[g.to_u64()])
+            head[g.to_u64()] = r
+        }
+        i = i + 1
+    }
+
+    let total: i64 = 0
+    let unpriced: i64 = 0
+
+    let j = 1
+    while j < olines.len() {
+        let line = olines[j].trim()
+        if line.len() > 0 {
+            let f = line.split(",")
+            let ord = f[0].trim()
+            let part = f[1].trim()
+            let date = parse_int(f[2].trim())
+            let qty = parse_int(f[3].trim())
+
+            // Find the winning price row: latest from, then greatest min_qty, then last in file.
+            let best: i64 = -1
+            let g = groups.get(part) ?? -1
+            if g >= 0 {
+                let r = head[g.to_u64()]
+                while r >= 0 {
+                    let ru = r.to_u64()
+                    if pfrom[ru] <= date && pminq[ru] <= qty {
+                        if best < 0 {
+                            best = r
+                        } else {
+                            let bu = best.to_u64()
+                            if pfrom[ru] > pfrom[bu] {
+                                best = r
+                            } else if pfrom[ru] == pfrom[bu] && pminq[ru] > pminq[bu] {
+                                best = r
+                            } else if pfrom[ru] == pfrom[bu] && pminq[ru] == pminq[bu] && r > best {
+                                best = r
+                            }
+                        }
+                    }
+                    r = pnext[ru]
+                }
+            }
+
+            if best < 0 {
+                unpriced = unpriced + 1
+                std.sys.Stdio.write_out("$ord,$part,none,none\n")?
+            } else {
+                let price = pcents[best.to_u64()]
+                let ext = price * qty
+                total = total + ext
+                let ps = money(price)
+                let es = money(ext)
+                std.sys.Stdio.write_out("$ord,$part,$ps,$es\n")?
+            }
+        }
+        j = j + 1
+    }
+
+    let ts = money(total)
+    std.sys.Stdio.write_out("total $ts\n")?
+    std.sys.Stdio.write_out("unpriced $unpriced\n")?
+}

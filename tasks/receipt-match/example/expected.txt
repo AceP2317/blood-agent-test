@@ -1,0 +1,11 @@
+I1: matched
+I2: short 2
+I3: no receipt
+I4: no receipt
+I5: matched
+matched 2 62.00
+short 1 12.05
+no receipt 2 2.99
+left PO6 3 1
+left PO7 9 4
+left PO7 10 3

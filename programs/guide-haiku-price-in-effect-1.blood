@@ -1,0 +1,243 @@
+namespace app
+
+/// One price row. `n` is its position in the file; `cents` is the price in cents.
+@derive(Copy)
+pub struct PriceRow { n: u64, part: u64, from: u64, min_qty: u64, cents: u64 }
+
+/// One order row. `n` is its position in the file.
+@derive(Copy)
+pub struct OrderRow { n: u64, part: u64, date: u64, qty: u64 }
+
+/// `2027-01-31` as the number 20270131, which orders dates.
+fn date_key(s: str) -> u64 fails { std.Malformed, std.Overflow } {
+    std.num.parse_u64(s.replace("-", ""))?
+}
+
+/// `3.05` as 305 cents. Prices always have exactly two decimal places.
+fn cents_of(s: str) -> u64 fails { std.Malformed, std.Overflow } {
+    std.num.parse_u64(s.replace(".", ""))?
+}
+
+/// The number of a part name. A new name gets the next number.
+fn intern(mut ids: Map<str, u64>, name: str) -> u64 {
+    match ids.lookup(name) {
+        .Some(v) => v,
+        .None => {
+            let v = ids.len()
+            ids.insert(name.clone(), v)
+            v
+        },
+    }
+}
+
+/// How many entries of the sorted, duplicate-free list `d` are at most `x`.
+fn count_le(d: Vec<u64>, x: u64) -> u64 {
+    let lo: u64 = 0
+    let hi: u64 = d.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if d[mid] <= x {
+            lo = mid + 1
+        } else {
+            hi = mid
+        }
+    }
+    lo
+}
+
+/// Fenwick tree of prefix maxima: raise the slot at 1-based `pos` to at least `v`.
+fn fen_raise(mut fen: Vec<u64>, pos: u64, v: u64) {
+    let x = pos
+    while x < fen.len() {
+        if fen[x] < v {
+            fen[x] = v
+        }
+        x = x + (x & (x ^ (x - 1)))
+    }
+}
+
+/// Set the slots on the update path of `pos` back to 0.
+fn fen_clear(mut fen: Vec<u64>, pos: u64) {
+    let x = pos
+    while x < fen.len() {
+        fen[x] = 0
+        x = x + (x & (x ^ (x - 1)))
+    }
+}
+
+/// The largest value among slots 1..=cnt.
+fn fen_max(fen: Vec<u64>, cnt: u64) -> u64 {
+    let x = cnt
+    let best: u64 = 0
+    while x > 0 {
+        if fen[x] > best {
+            best = fen[x]
+        }
+        x = x & (x - 1)
+    }
+    best
+}
+
+/// Cents as a decimal price with two places, such as `2.05`.
+fn fmt_cents(c: u64) -> str {
+    let s = ""
+    s.push("${c / 100}.")
+    if c % 100 < 10 {
+        s.push("0")
+    }
+    s.push("${c % 100}")
+    s
+}
+
+pub fn run(prices_text: str, orders_text: str) -> str fails { std.Malformed, std.Overflow } {
+    let ids: Map<str, u64> = Map.new()
+
+    let prices: Vec<PriceRow> = []
+    let header_done = false
+    for line in prices_text.lines() {
+        let l = line.trim()
+        if !l.is_empty() {
+            if header_done {
+                let f = l.split(",")
+                let part = intern(mut ids, f[0].trim())
+                let n = prices.len()
+                let row = PriceRow {
+                    n,
+                    part,
+                    from: date_key(f[1].trim())?,
+                    min_qty: std.num.parse_u64(f[2].trim())?,
+                    cents: cents_of(f[3].trim())?,
+                }
+                prices.push(row)
+            }
+            header_done = true
+        }
+    }
+
+    let orders: Vec<OrderRow> = []
+    let ord_id: Vec<str> = []
+    let ord_part: Vec<str> = []
+    let header_done2 = false
+    for line in orders_text.lines() {
+        let l = line.trim()
+        if !l.is_empty() {
+            if header_done2 {
+                let f = l.split(",")
+                let part = intern(mut ids, f[1].trim())
+                let n = orders.len()
+                let row = OrderRow {
+                    n,
+                    part,
+                    date: date_key(f[2].trim())?,
+                    qty: std.num.parse_u64(f[3].trim())?,
+                }
+                orders.push(row)
+                ord_id.push(f[0].trim())
+                ord_part.push(f[1].trim())
+            }
+            header_done2 = true
+        }
+    }
+
+    // Prices in order of (part, from, min_qty, file position). The last eligible row wins.
+    prices.sort_by { a, b =>
+        match a.part.cmp(b.part) {
+            .Equal => match a.from.cmp(b.from) {
+                .Equal => match a.min_qty.cmp(b.min_qty) {
+                    .Equal => a.n.cmp(b.n),
+                    o => o,
+                },
+                o => o,
+            },
+            o => o,
+        }
+    }
+
+    // Orders in order of (part, date, file position).
+    orders.sort_by { a, b =>
+        match a.part.cmp(b.part) {
+            .Equal => match a.date.cmp(b.date) {
+                .Equal => a.n.cmp(b.n),
+                o => o,
+            },
+            o => o,
+        }
+    }
+
+    // Distinct min_qty values, sorted, for the Fenwick tree positions.
+    let qs: Vec<u64> = []
+    for r in prices {
+        qs.push(r.min_qty)
+    }
+    qs.sort()
+    let d: Vec<u64> = []
+    for i in 0..qs.len() {
+        if i == 0 || qs[i] != qs[i - 1] {
+            d.push(qs[i])
+        }
+    }
+    let fen: Vec<u64> = Vec.filled(d.len() + 1, 0)
+
+    let n_orders = orders.len()
+    let n_rows = prices.len()
+    let res_has: Vec<bool> = Vec.filled(n_orders, false)
+    let res_cents: Vec<u64> = Vec.filled(n_orders, 0)
+    let res_ext: Vec<u64> = Vec.filled(n_orders, 0)
+
+    // Sweep each part: orders by date, inserting rows whose `from` has been reached.
+    let rs: u64 = 0
+    let i: u64 = 0
+    while i < n_orders {
+        let part = orders[i].part
+        let j = i
+        while j < n_orders && orders[j].part == part {
+            j += 1
+        }
+        while rs < n_rows && prices[rs].part < part {
+            rs += 1
+        }
+        let q = rs
+        for k in i..j {
+            let o = orders[k]
+            while q < n_rows && prices[q].part == part && prices[q].from <= o.date {
+                fen_raise(mut fen, count_le(d, prices[q].min_qty), q + 1)
+                q += 1
+            }
+            let best = fen_max(fen, count_le(d, o.qty))
+            if best > 0 {
+                let c = prices[best - 1].cents
+                res_has[o.n] = true
+                res_cents[o.n] = c
+                res_ext[o.n] = c * o.qty
+            }
+        }
+        for t in rs..q {
+            fen_clear(mut fen, count_le(d, prices[t].min_qty))
+        }
+        i = j
+    }
+
+    let out = ""
+    let total: u64 = 0
+    let unpriced: u64 = 0
+    for k in 0..n_orders {
+        if res_has[k] {
+            out.push("${ord_id[k]},${ord_part[k]},${fmt_cents(res_cents[k])},${fmt_cents(res_ext[k])}\n")
+            total += res_ext[k]
+        } else {
+            out.push("${ord_id[k]},${ord_part[k]},none,none\n")
+            unpriced += 1
+        }
+    }
+    out.push("total ${fmt_cents(total)}\n")
+    out.push("unpriced ${unpriced}\n")
+    out
+}
+
+pub fn main() fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    provide { std.sys.Host } {
+        let prices = std.sys.Fs.read_text("prices.csv")?
+        let orders = std.sys.Fs.read_text("orders.csv")?
+        std.sys.Stdio.write_out(run(prices, orders)?)?
+    }
+}

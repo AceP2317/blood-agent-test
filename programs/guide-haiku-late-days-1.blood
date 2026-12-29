@@ -1,0 +1,98 @@
+namespace app
+
+/// Tallies for the deliveries promised in one month.
+@derive(Copy)
+priv struct Stats { received: i64, late: i64, open: i64, worst: i64 }
+
+/// Day number of a civil date (days since 1970-01-01), proleptic Gregorian calendar.
+priv fn days_from_civil(y0: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y0 - 1 } else { y0 }
+    let era = (if y >= 0 { y } else { y - 399 }) / 400
+    let yoe = y - era * 400
+    let mp = if m > 2 { m - 3 } else { m + 9 }
+    let doy = (153 * mp + 2) / 5 + d - 1
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    era * 146097 + doe - 719468
+}
+
+/// Splits a `YYYY-MM-DD` date into (year, month, day).
+priv fn parse_date(s: str) -> (i64, i64, i64) fails { std.Malformed, std.Overflow } {
+    let p = s.split("-")
+    (std.num.parse_i64(p[0])?, std.num.parse_i64(p[1])?, std.num.parse_i64(p[2])?)
+}
+
+/// Left-pads the decimal form of `n` with zeros to `width` characters.
+priv fn zero_pad(n: i64, width: u64) -> str {
+    let digits = "${n}"
+    let len = digits.len()
+    let out = ""
+    if len < width {
+        for _ in 0..(width - len) {
+            out.push("0")
+        }
+    }
+    out.push(digits)
+    out
+}
+
+/// Month label `YYYY-MM` for a month key (year * 12 + month - 1).
+priv fn month_text(key: i64) -> str {
+    "${zero_pad(key / 12, 4)}-${zero_pad(key % 12 + 1, 2)}"
+}
+
+/// On-time percent of the received deliveries, one decimal place, half up; `-` when none received.
+priv fn ontime_text(s: Stats) -> str {
+    if s.received == 0 {
+        return "-"
+    }
+    let ontime = s.received - s.late
+    let tenths = (2000 * ontime + s.received) / (2 * s.received)
+    "${tenths / 10}.${tenths % 10}"
+}
+
+/// Builds the report lines for the CSV text, one per month with a promised date.
+priv fn report(text: str) -> str fails { std.Malformed, std.Overflow } {
+    let months: Map<i64, Stats> = Map.new()
+    let lines = text.lines()
+    for i in 0..lines.len() {
+        let t = lines[i].trim()
+        if i > 0 && !t.is_empty() {
+            let f = t.split(",")
+            let n = f.len()
+            let promised = parse_date(f[n - 2].trim())?
+            let key = promised.0 * 12 + promised.1 - 1
+            let received = f[n - 1].trim()
+            let s = months.lookup(key) ?? Stats { received: 0, late: 0, open: 0, worst: 0 }
+            if received.is_empty() {
+                s.open += 1
+            } else {
+                let r = parse_date(received)?
+                let days = days_from_civil(r.0, r.1, r.2) - days_from_civil(promised.0, promised.1, promised.2)
+                s.received += 1
+                if days > 0 {
+                    s.late += 1
+                    if days > s.worst {
+                        s.worst = days
+                    }
+                }
+            }
+            months.insert(key, s)
+        }
+    }
+    let keys: Vec<i64> = []
+    months.for_each { k, _ => keys.push(k) }
+    keys.sort()
+    let out = ""
+    for k in keys {
+        let s = months.lookup(k) ?? Stats { received: 0, late: 0, open: 0, worst: 0 }
+        out.push("${month_text(k)} received=${s.received} late=${s.late} ontime=${ontime_text(s)} worst=${s.worst} open=${s.open}\n")
+    }
+    out
+}
+
+pub fn main() fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    provide { std.sys.Host } {
+        let text = std.sys.Fs.read_text("receipts.csv")?
+        std.sys.Stdio.write_out(report(text)?)?
+    }
+}

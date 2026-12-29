@@ -1,0 +1,100 @@
+namespace app
+
+struct Row {
+    vendor: str
+    count: i64
+    total: i64
+}
+
+// Reads a decimal number as an integer scaled by 10^places.
+fn scaled(s: str, places: i64) -> i64 {
+    let value: i64 = 0
+    let decimals: i64 = 0
+    let seen = false
+    let negative = false
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == 46 {
+            seen = true
+        } else if b == 45 {
+            negative = true
+        } else if b >= 48 && b <= 57 {
+            value = value * 10 + (b.to_i64() - 48)
+            if seen {
+                decimals += 1
+            }
+        }
+        i += 1
+    }
+    while decimals < places {
+        value = value * 10
+        decimals += 1
+    }
+    if negative {
+        return 0 - value
+    }
+    return value
+}
+
+// Formats ten-thousandths as a value with two decimals, half a cent up.
+fn money(total: i64) -> str {
+    let shifted = total + 50
+    let cents = shifted / 100
+    if shifted % 100 < 0 {
+        cents -= 1
+    }
+    let sign = ""
+    if cents < 0 {
+        sign = "-"
+        cents = 0 - cents
+    }
+    let rest = cents % 100
+    let pad = ""
+    if rest < 10 {
+        pad = "0"
+    }
+    return "${sign}${cents / 100}.${pad}${rest}"
+}
+
+fn main() needs { std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let text = std.sys.Fs.read_text("lines.csv")?
+    let index: Map<str, u64> = Map.new()
+    let rows: Vec<Row> = []
+    let first = true
+    let count: i64 = 0
+    let total: i64 = 0
+    for raw in text.split("\n") {
+        let line = raw.trim()
+        if line.len() == 0 {
+            continue
+        }
+        if first {
+            first = false
+            continue
+        }
+        let f = line.split(",")
+        let status = f[5].trim()
+        if status == "open" {
+            let vendor = f[2].trim()
+            let amount = scaled(f[3].trim(), 0) * scaled(f[4].trim(), 4)
+            count += 1
+            total += amount
+            if index.contains(vendor) {
+                let at = index.get(vendor) ?? 0
+                rows[at].count += 1
+                rows[at].total += amount
+            } else {
+                index.insert(vendor.clone(), rows.len())
+                rows.push(Row { vendor: vendor, count: 1, total: amount })
+            }
+        }
+    }
+    rows.sort_by(|a, b| if a.total != b.total { b.total.cmp(a.total) } else { a.vendor.cmp(b.vendor) })
+    let out = "".clone()
+    for r in rows {
+        out.push("${r.vendor},${r.count},${money(r.total)}\n")
+    }
+    out.push("TOTAL,${count},${money(total)}\n")
+    std.sys.Stdio.write_out(out)?
+}

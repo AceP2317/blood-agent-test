@@ -1,0 +1,3 @@
+# Every text file keeps LF: core.autocrlf is true on this PC, and the task files and programs are compared byte for byte.
+* text=auto eol=lf
+*.png binary

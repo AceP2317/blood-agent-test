@@ -1,0 +1,149 @@
+namespace app
+
+/// One part and bin pair, from either file.
+priv struct Item {
+    part: str
+    bin: str
+    known: bool
+    book: i64
+    cost: i64
+    seen: bool
+    counted: i64
+}
+
+/// One line of the report. `value` is in cents, and means nothing unless `known`.
+priv struct Row {
+    part: str
+    bin: str
+    known: bool
+    book: i64
+    counted: i64
+    value: i64
+}
+
+priv fn magnitude(x: i64) -> i64 {
+    if x < 0 { 0 - x } else { x }
+}
+
+/// Cents as dollars with two decimal places, such as `-0.05`.
+priv fn dollars(cents: i64) -> str {
+    let m = magnitude(cents)
+    let sign = if cents < 0 { "-" } else { "" }
+    let whole = m / 100
+    let tens = m % 100 / 10
+    let ones = m % 10
+    "${sign}${whole}.${tens}${ones}"
+}
+
+priv fn by_name(a: Row, b: Row) -> Ordering {
+    match a.part.cmp(b.part) {
+        .Equal => a.bin.cmp(b.bin),
+        o => o,
+    }
+}
+
+priv fn by_report_order(a: Row, b: Row) -> Ordering {
+    if a.known != b.known {
+        return if a.known { .Less } else { .Greater }
+    }
+    if !a.known { return by_name(a, b) }
+    match magnitude(b.value).cmp(magnitude(a.value)) {
+        .Equal => by_name(a, b),
+        o => o,
+    }
+}
+
+priv fn report(book: str, count: str) -> str fails { std.Malformed, std.Overflow } {
+    let items: Vec<Item> = []
+    let index: Map<str, u64> = Map.new()
+
+    let book_lines = book.lines()
+    for i in 1..book_lines.len() {
+        if book_lines[i].is_empty() { continue }
+        let f = book_lines[i].split(",")
+        index.insert("${f[0]},${f[1]}", items.len())
+        items.push(Item {
+            part: f[0].clone(),
+            bin: f[1].clone(),
+            known: true,
+            book: std.num.parse_i64(f[2].trim())?,
+            cost: std.num.parse_i64(f[3].trim())?,
+            seen: false,
+            counted: 0,
+        })
+    }
+
+    let count_lines = count.lines()
+    for i in 1..count_lines.len() {
+        if count_lines[i].is_empty() { continue }
+        let f = count_lines[i].split(",")
+        let qty = std.num.parse_i64(f[2].trim())?
+        let key = "${f[0]},${f[1]}"
+        if index.lookup(key) is .Some(at) {
+            items[at].seen = true
+            items[at].counted += qty
+        } else {
+            index.insert(move key, items.len())
+            items.push(Item {
+                part: f[0].clone(),
+                bin: f[1].clone(),
+                known: false,
+                book: 0,
+                cost: 0,
+                seen: true,
+                counted: qty,
+            })
+        }
+    }
+
+    let rows: Vec<Row> = []
+    let net: i64 = 0
+    let uncounted: u64 = 0
+    for it in items {
+        if !it.seen {
+            uncounted += 1
+        } else if it.counted != it.book {
+            let value = (it.counted - it.book) * it.cost
+            net += value
+            rows.push(Row {
+                part: it.part.clone(),
+                bin: it.bin.clone(),
+                known: it.known,
+                book: it.book,
+                counted: it.counted,
+                value,
+            })
+        }
+    }
+    rows.sort_by { a, b => by_report_order(a, b) }
+
+    let out = ""
+    for r in rows {
+        let value = if r.known { dollars(r.value) } else { "?" }
+        out.push("${r.part},${r.bin},${r.book},${r.counted},${r.counted - r.book},$value\n")
+    }
+    out.push("net ${dollars(net)}\nuncounted $uncounted\n")
+    out
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    try {
+        let book = std.sys.Fs.read_text("book.csv")?
+        let count = std.sys.Fs.read_text("count.csv")?
+        std.sys.Stdio.write_out(report(book, count)?)?
+        0
+    } catch {
+        std.sys.IoError { path, .. } => {
+            std.sys.Stdio.eprintln("I/O error: $path")
+            1
+        },
+        std.Malformed { .. } => {
+            std.sys.Stdio.eprintln("malformed input")
+            1
+        },
+        std.Overflow {} => {
+            std.sys.Stdio.eprintln("number too large")
+            1
+        },
+    }
+}

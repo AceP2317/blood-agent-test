@@ -1,0 +1,94 @@
+namespace app
+
+pub struct Entry { service: str, secs: u64, time: str }
+
+pub struct Burst { service: str, count: u64, start: str }
+
+/// Days since 0000-03-01 in the Gregorian calendar.
+priv fn day_number(year: u64, month: u64, day: u64) -> u64 {
+    let y = if month <= 2 { year - 1 } else { year }
+    let m = if month <= 2 { month + 9 } else { month - 3 }
+    y * 365 + y / 4 - y / 100 + y / 400 + (m * 153 + 2) / 5 + day - 1
+}
+
+/// Seconds for a `YYYY-MM-DDTHH:MM:SS` time.
+priv fn seconds(t: str) -> u64 fails { std.Malformed, std.Overflow } {
+    let year = std.num.parse_u64(t[0..4])?
+    let month = std.num.parse_u64(t[5..7])?
+    let day = std.num.parse_u64(t[8..10])?
+    let hour = std.num.parse_u64(t[11..13])?
+    let minute = std.num.parse_u64(t[14..16])?
+    let second = std.num.parse_u64(t[17..19])?
+    day_number(year, month, day) * 86400 + hour * 3600 + minute * 60 + second
+}
+
+priv fn parse(text: str) -> Vec<Entry> fails { std.Malformed, std.Overflow } {
+    let entries: Vec<Entry> = []
+    for line in text.lines() {
+        let parts = line.trim().split(" ")
+        if parts.len() >= 3 && parts[1] == "ERROR" {
+            let secs = seconds(parts[0])?
+            entries.push(Entry { service: parts[2].clone(), secs, time: parts[0].clone() })
+        }
+    }
+    entries
+}
+
+/// The worst burst of each service that has one of 3 or more, in output order.
+priv fn worst_bursts(mut entries: Vec<Entry>) -> Vec<Burst> {
+    entries.sort_by { a, b =>
+        match a.service.cmp(b.service) {
+            .Equal => a.secs.cmp(b.secs),
+            o => o,
+        }
+    }
+    let bursts: Vec<Burst> = []
+    let n = entries.len()
+    let first: u64 = 0
+    while first < n {
+        let end = first
+        let best: u64 = 0
+        let best_at = first
+        let lo = first
+        while end < n && entries[end].service == entries[first].service {
+            while entries[end].secs - entries[lo].secs >= 60 {
+                lo += 1
+            }
+            let count = end - lo + 1
+            if count > best {
+                best = count
+                best_at = lo
+            }
+            end += 1
+        }
+        if best >= 3 {
+            bursts.push(Burst {
+                service: entries[first].service.clone(),
+                count: best,
+                start: entries[best_at].time.clone(),
+            })
+        }
+        first = end
+    }
+    bursts.sort_by { a, b =>
+        match b.count.cmp(a.count) {
+            .Equal => a.service.cmp(b.service),
+            o => o,
+        }
+    }
+    bursts
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    let entries = parse(std.sys.Fs.read_text("service.log")?)?
+    let bursts = worst_bursts(mut entries)
+    let out = ""
+    for b in bursts {
+        out.push("${b.service} ${b.count} ${b.start}\n")
+    }
+    if bursts.is_empty() {
+        out.push("no bursts\n")
+    }
+    std.sys.Stdio.write_out(out)?
+    0
+}

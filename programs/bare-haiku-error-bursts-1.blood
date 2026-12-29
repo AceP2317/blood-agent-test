@@ -1,0 +1,217 @@
+namespace app
+
+fn days_from_civil(y0: i64, m: i64, d: i64) -> i64 {
+    let y = y0
+    if m <= 2 {
+        y = y0 - 1
+    }
+    let era = y / 400
+    let yoe = y - era * 400
+    let mp = m + 9
+    if m > 2 {
+        mp = m - 3
+    }
+    let doy = (153 * mp + 2) / 5 + d - 1
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    era * 146097 + doe - 719468
+}
+
+fn secs_of(ts: str) -> i64 {
+    let y = ts[0..4].parse_i64() ?? 0
+    let mo = ts[5..7].parse_i64() ?? 0
+    let d = ts[8..10].parse_i64() ?? 0
+    let h = ts[11..13].parse_i64() ?? 0
+    let mi = ts[14..16].parse_i64() ?? 0
+    let s = ts[17..19].parse_i64() ?? 0
+    days_from_civil(y, mo, d) * 86400 + h * 3600 + mi * 60 + s
+}
+
+fn less_entry(svc: Vec<str>, tim: Vec<i64>, a: u64, b: u64) -> bool {
+    if svc[a] == svc[b] {
+        return tim[a] < tim[b]
+    }
+    svc[a] < svc[b]
+}
+
+fn sort_entries(svc: Vec<str>, tim: Vec<i64>, n: u64) -> Vec<u64> {
+    let a: Vec<u64> = Vec.new()
+    let b: Vec<u64> = Vec.new()
+    for i in 0..n {
+        a.push(i)
+        b.push(0)
+    }
+    let width: u64 = 1
+    while width < n {
+        let lo: u64 = 0
+        while lo < n {
+            let mid: u64 = lo + width
+            if mid > n {
+                mid = n
+            }
+            let hi: u64 = lo + 2 * width
+            if hi > n {
+                hi = n
+            }
+            let i: u64 = lo
+            let j: u64 = mid
+            let k: u64 = lo
+            while i < mid && j < hi {
+                if less_entry(svc, tim, a[j], a[i]) {
+                    b[k] = a[j]
+                    j = j + 1
+                } else {
+                    b[k] = a[i]
+                    i = i + 1
+                }
+                k = k + 1
+            }
+            while i < mid {
+                b[k] = a[i]
+                i = i + 1
+                k = k + 1
+            }
+            while j < hi {
+                b[k] = a[j]
+                j = j + 1
+                k = k + 1
+            }
+            lo = lo + 2 * width
+        }
+        for t in 0..n {
+            a[t] = b[t]
+        }
+        width = width * 2
+    }
+    a
+}
+
+fn less_result(rc: Vec<i64>, rn: Vec<str>, a: u64, b: u64) -> bool {
+    if rc[a] != rc[b] {
+        return rc[a] > rc[b]
+    }
+    rn[a] < rn[b]
+}
+
+fn sort_results(rc: Vec<i64>, rn: Vec<str>, n: u64) -> Vec<u64> {
+    let a: Vec<u64> = Vec.new()
+    let b: Vec<u64> = Vec.new()
+    for i in 0..n {
+        a.push(i)
+        b.push(0)
+    }
+    let width: u64 = 1
+    while width < n {
+        let lo: u64 = 0
+        while lo < n {
+            let mid: u64 = lo + width
+            if mid > n {
+                mid = n
+            }
+            let hi: u64 = lo + 2 * width
+            if hi > n {
+                hi = n
+            }
+            let i: u64 = lo
+            let j: u64 = mid
+            let k: u64 = lo
+            while i < mid && j < hi {
+                if less_result(rc, rn, a[j], a[i]) {
+                    b[k] = a[j]
+                    j = j + 1
+                } else {
+                    b[k] = a[i]
+                    i = i + 1
+                }
+                k = k + 1
+            }
+            while i < mid {
+                b[k] = a[i]
+                i = i + 1
+                k = k + 1
+            }
+            while j < hi {
+                b[k] = a[j]
+                j = j + 1
+                k = k + 1
+            }
+            lo = lo + 2 * width
+        }
+        for t in 0..n {
+            a[t] = b[t]
+        }
+        width = width * 2
+    }
+    a
+}
+
+fn report(rc: Vec<i64>, rn: Vec<str>, rs: Vec<str>) -> str {
+    let m: u64 = rc.len()
+    if m == 0 {
+        return "no bursts\n"
+    }
+    let order = sort_results(rc, rn, m)
+    let out = ""
+    for o in order {
+        out.push("${rn[o]} ${rc[o]} ${rs[o]}\n")
+    }
+    out
+}
+
+fn solve(lines: Vec<str>) -> str {
+    let svc: Vec<str> = Vec.new()
+    let tss: Vec<str> = Vec.new()
+    let tim: Vec<i64> = Vec.new()
+    for line in lines {
+        let parts: [str] = line.trim().split(" ")
+        if parts.len() >= 3 && parts[1] == "ERROR" {
+            svc.push(parts[2].clone())
+            tss.push(parts[0].clone())
+            tim.push(secs_of(parts[0]))
+        }
+    }
+    let n: u64 = svc.len()
+    let idx = sort_entries(svc, tim, n)
+
+    let rc: Vec<i64> = Vec.new()
+    let rn: Vec<str> = Vec.new()
+    let rs: Vec<str> = Vec.new()
+    let i: u64 = 0
+    while i < n {
+        let g: u64 = i
+        while g < n && svc[idx[g]] == svc[idx[i]] {
+            g = g + 1
+        }
+        let best: i64 = 0
+        let bstart: u64 = i
+        let j: u64 = i
+        let k: u64 = i
+        while j < g {
+            while k < g && tim[idx[k]] - tim[idx[j]] < 60 {
+                k = k + 1
+            }
+            let cnt: i64 = (k - j).to_i64()
+            if cnt > best {
+                best = cnt
+                bstart = j
+            }
+            j = j + 1
+        }
+        if best >= 3 {
+            rc.push(best)
+            rn.push(svc[idx[i]].clone())
+            rs.push(tss[idx[bstart]].clone())
+        }
+        i = g
+    }
+    report(rc, rn, rs)
+}
+
+fn main() needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let text = std.sys.Fs.read_text("service.log")?
+    let lines: Vec<str> = Vec.new()
+    for line in text.lines() {
+        lines.push(line.clone())
+    }
+    let out = solve(lines)
+    std.sys.Stdio.write_out(out)?
+}

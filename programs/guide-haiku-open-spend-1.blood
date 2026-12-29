@@ -1,0 +1,254 @@
+namespace app
+
+// Exact money arithmetic. A number is a Vec<u64> of base-10^9 limbs, least
+// significant first, with no high zero limbs (zero is the empty Vec).
+// Prices have at most four decimals, so every price is held as an integer
+// count of 1/10000 units; qty * price is then exact in those units.
+
+const BASE: u64 = 1000000000
+
+/// Drops high zero limbs so that zero is the empty list.
+priv fn big_trim(move a: Vec<u64>) -> Vec<u64> {
+    let top = a.len()
+    while top > 0 && a[top - 1] == 0 {
+        top -= 1
+    }
+    a.truncate(top)
+    a
+}
+
+/// Reads a string of decimal digits (possibly empty) as a number.
+priv fn big_from_digits(s: str) -> Vec<u64> {
+    let limbs: Vec<u64> = []
+    let end = s.len()
+    while end > 0 {
+        let start = if end >= 9 { end - 9 } else { 0 }
+        let v: u64 = 0
+        for i in start..end {
+            v = v * 10 + (s.byte(i) - '0').to_u64()
+        }
+        limbs.push(v)
+        end = start
+    }
+    big_trim(move limbs)
+}
+
+/// Sum of two numbers.
+priv fn big_add(a: Vec<u64>, b: Vec<u64>) -> Vec<u64> {
+    let n = a.len() + b.len() + 1
+    let r: Vec<u64> = Vec.filled(n, 0)
+    let carry: u64 = 0
+    for i in 0..n {
+        let x: u64 = if i < a.len() { a[i] } else { 0 }
+        let y: u64 = if i < b.len() { b[i] } else { 0 }
+        let cur = x + y + carry
+        r[i] = cur % BASE
+        carry = cur / BASE
+    }
+    big_trim(move r)
+}
+
+/// Product of two numbers.
+priv fn big_mul(a: Vec<u64>, b: Vec<u64>) -> Vec<u64> {
+    if a.len() == 0 || b.len() == 0 {
+        return []
+    }
+    let r: Vec<u64> = Vec.filled(a.len() + b.len(), 0)
+    for i in 0..a.len() {
+        let carry: u64 = 0
+        for j in 0..b.len() {
+            let cur = r[i + j] + a[i] * b[j] + carry
+            r[i + j] = cur % BASE
+            carry = cur / BASE
+        }
+        let k = i + b.len()
+        while carry > 0 {
+            let cur = r[k] + carry
+            r[k] = cur % BASE
+            carry = cur / BASE
+            k += 1
+        }
+    }
+    big_trim(move r)
+}
+
+/// Compares two numbers: -1, 0 or 1. Both must be trimmed.
+priv fn big_cmp(a: Vec<u64>, b: Vec<u64>) -> i64 {
+    if a.len() != b.len() {
+        return if a.len() < b.len() { -1 } else { 1 }
+    }
+    let i = a.len()
+    while i > 0 {
+        i -= 1
+        if a[i] != b[i] {
+            return if a[i] < b[i] { -1 } else { 1 }
+        }
+    }
+    0
+}
+
+/// Decimal text of a number, with no leading zeros.
+priv fn big_str(a: Vec<u64>) -> str {
+    if a.len() == 0 {
+        return "0"
+    }
+    let top = a.len() - 1
+    let s: str = "${a[top]}"
+    let i = top
+    while i > 0 {
+        i -= 1
+        let piece = "${a[i]}"
+        for _ in piece.len()..9 {
+            s.push("0")
+        }
+        s.push(piece)
+    }
+    s
+}
+
+/// Byte-wise order of two strings: -1, 0 or 1.
+priv fn text_cmp(a: str, b: str) -> i64 {
+    let n = if a.len() < b.len() { a.len() } else { b.len() }
+    for i in 0..n {
+        if a.byte(i) != b.byte(i) {
+            return if a.byte(i) < b.byte(i) { -1 } else { 1 }
+        }
+    }
+    if a.len() < b.len() {
+        -1
+    } else if a.len() > b.len() {
+        1
+    } else {
+        0
+    }
+}
+
+/// An amount in units of 1/10000, rounded half up to cents, as "d.dd".
+priv fn money_text(units: Vec<u64>) -> str {
+    // floor((units + 50) / 100) rounds half up, since units >= 0.
+    let plus = big_add(units, big_from_digits("50"))
+    let cents: Vec<u64> = Vec.filled(plus.len(), 0)
+    let rem: u64 = 0
+    let i = plus.len()
+    while i > 0 {
+        i -= 1
+        let cur = rem * BASE + plus[i]
+        cents[i] = cur / 100
+        rem = cur % 100
+    }
+    let digits = big_str(big_trim(move cents))
+    let padded: str = ""
+    for _ in digits.len()..3 {
+        padded.push("0")
+    }
+    padded.push(digits)
+    let n = padded.len()
+    let head: view str = padded[0..n - 2]
+    let tail: view str = padded[n - 2..n]
+    let out: str = ""
+    out.push(head)
+    out.push(".")
+    out.push(tail)
+    out
+}
+
+/// Reads lines.csv and prints the open spend per vendor, then the grand total.
+priv fn run() -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    try {
+        let text = std.sys.Fs.read_text("lines.csv")?
+        let ids: Map<str, u64> = Map.new()
+        let names: Vec<str> = []
+        let counts: Vec<u64> = []
+        let totals: Vec<Vec<u64>> = []
+        let grand: Vec<u64> = []
+        let grand_lines: u64 = 0
+        let seen_header = false
+        for raw in text.lines() {
+            let line = raw.trim()
+            if !line.is_empty() {
+                if seen_header {
+                    let f = line.split(",")
+                    if f[5].trim() == "open" {
+                        let vendor = f[2].trim()
+                        let id: u64 = match ids.lookup(vendor) {
+                            .Some(i) => i,
+                            .None => {
+                                let fresh = names.len()
+                                ids.insert(vendor.clone(), fresh)
+                                names.push(vendor.clone())
+                                counts.push(0)
+                                totals.push([])
+                                fresh
+                            }
+                        }
+                        // qty is a whole number; the price has up to four decimals.
+                        let qty = big_from_digits(f[3].trim())
+                        let parts = f[4].trim().split(".")
+                        let digits: str = ""
+                        digits.push(parts[0])
+                        let frac: str = ""
+                        if parts.len() > 1 {
+                            frac.push(parts[1])
+                        }
+                        for _ in frac.len()..4 {
+                            frac.push("0")
+                        }
+                        digits.push(frac)
+                        let price = big_from_digits(digits)
+                        let value = big_mul(qty, price)
+                        counts[id] += 1
+                        totals[id] = big_add(totals[id], value)
+                        grand = big_add(grand, value)
+                        grand_lines += 1
+                    }
+                } else {
+                    seen_header = true
+                }
+            }
+        }
+
+        // Greatest total first; equal totals in ascending vendor order.
+        let order: Vec<u64> = []
+        for i in 0..names.len() {
+            order.push(i)
+        }
+        order.sort_by { a, b =>
+            let c = big_cmp(totals[b], totals[a])
+            let d = if c != 0 { c } else { text_cmp(names[a], names[b]) }
+            if d < 0 {
+                .Less
+            } else if d > 0 {
+                .Greater
+            } else {
+                .Equal
+            }
+        }
+
+        let out: str = ""
+        for k in 0..order.len() {
+            let id = order[k]
+            out.push(names[id])
+            out.push(",")
+            out.push("${counts[id]}")
+            out.push(",")
+            out.push(money_text(totals[id]))
+            out.push("\n")
+        }
+        out.push("TOTAL,")
+        out.push("${grand_lines}")
+        out.push(",")
+        out.push(money_text(grand))
+        out.push("\n")
+        std.sys.Stdio.write_out(out)?
+        0
+    } catch {
+        _ => 1,
+    }
+}
+
+/// The program entry: prints the report and exits with status 0.
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        run()
+    }
+}

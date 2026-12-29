@@ -1,0 +1,121 @@
+namespace app
+
+/// A listed part. Its cover is `stock / daily` days, and `stock` is never negative.
+pub struct Row {
+    part: str
+    desc: str
+    stock: u64
+    daily: u64
+    seq: u64
+}
+
+/// Compares `an / ad` with `bn / bd` exactly, by continued fractions, so nothing can overflow.
+priv fn cmp_ratio(an: u64, ad: u64, bn: u64, bd: u64) -> Ordering {
+    loop (n1: u64 = an, d1: u64 = ad, n2: u64 = bn, d2: u64 = bd) {
+        let q1 = n1 / d1
+        let q2 = n2 / d2
+        if q1 != q2 { return q1.cmp(q2) }
+        let r1 = n1 % d1
+        let r2 = n2 % d2
+        if r1 == 0 || r2 == 0 { return r1.cmp(r2) }
+        // r1/d1 against r2/d2 is the same as d2/r2 against d1/r1.
+        continue(d2, r2, d1, r1)
+    }
+}
+
+/// The first decimal digit of `n / d`, cut.
+priv fn tenth(n: u64, d: u64) -> u64 {
+    let r = n % d
+    let acc: u64 = 0
+    let digit: u64 = 0
+    for _ in 0..10 {
+        // Both are below d, and d is below 2^63.
+        acc += r
+        if acc >= d {
+            acc -= d
+            digit += 1
+        }
+    }
+    digit
+}
+
+pub fn report(text: str) -> str fails { std.Malformed, std.Overflow, std.NotFound } {
+    let rows: Vec<Row> = []
+    let total: u64 = 0
+    let n = text.len()
+    let pos: u64 = text.find("\n") ?? n
+    pos += 1
+    while pos < n {
+        let end: u64 = text.find_from("\n", pos) ?? n
+        let start = pos
+        pos = end + 1
+        if end > start && text.byte(end - 1) == '\r' { end -= 1 }
+        if end == start { continue }
+        total += 1
+        let c1 = text.find_from(",", start)?
+        let desc = ""
+        let at = c1 + 1
+        if text.byte(at) == '"' {
+            at += 1
+            let from = at
+            while true {
+                let q = text.find_from("\"", at)?
+                if q + 1 < end && text.byte(q + 1) == '"' {
+                    desc.push(text[from..q + 1])
+                    at = q + 2
+                    from = at
+                } else {
+                    desc.push(text[from..q])
+                    at = q + 1
+                    break
+                }
+            }
+        } else {
+            let c = text.find_from(",", at)?
+            desc.push(text[at..c])
+            at = c
+        }
+        // `at` is on the comma after the description.
+        let c3 = text.find_from(",", at + 1)?
+        let on_hand = std.num.parse_i64(text[at + 1..c3].trim())?
+        let daily = std.num.parse_i64(text[c3 + 1..end].trim())?
+        if daily > 0 {
+            let stock: u64 = if on_hand > 0 { on_hand.to_u64() } else { 0 }
+            let use_: u64 = daily.to_u64()
+            if stock / use_ < 10 {
+                rows.push(Row { part: text[start..c1].clone(), desc: desc, stock: stock, daily: use_, seq: total })
+            }
+        }
+    }
+    rows.sort_by { a, b =>
+        match cmp_ratio(a.stock, a.daily, b.stock, b.daily) {
+            .Equal => match a.part.cmp(b.part) {
+                .Equal => a.seq.cmp(b.seq),
+                p => p,
+            },
+            o => o,
+        }
+    }
+    let out = ""
+    for r in rows {
+        out.push("${r.part}|${r.desc}|${r.stock / r.daily}.${tenth(r.stock, r.daily)}\n")
+    }
+    out.push("${rows.len()} of $total parts under 10 days\n")
+    out
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    try {
+        let text = std.sys.Fs.read_text("stock.csv")?
+        std.sys.Stdio.write_out(report(text)?)?
+        0
+    } catch {
+        std.sys.IoError { path: p, .. } => {
+            std.sys.Stdio.eprintln("I/O error: $p")
+            1
+        },
+        std.Malformed { .. } => 2,
+        std.Overflow {} => 3,
+        std.NotFound {} => 4,
+    }
+}

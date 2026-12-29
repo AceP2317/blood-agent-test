@@ -1,0 +1,140 @@
+namespace app
+
+// Left-pads a non-negative integer with zeros to 19 digits.
+fn pad19(x: i64) -> str {
+    let s = "${x}"
+    while s.len() < 19 {
+        s = "0${s}"
+    }
+    return s
+}
+
+// Formats a value in cents as dollars with exactly two decimal places.
+fn money(c: i64) -> str {
+    let neg = c < 0
+    let a = c
+    if neg {
+        a = 0 - c
+    }
+    let whole = a / 100
+    let frac = a % 100
+    let fs = "${frac}"
+    if frac < 10 {
+        fs = "0${frac}"
+    }
+    let sign = ""
+    if neg {
+        sign = "-"
+    }
+    return "${sign}${whole}.${fs}"
+}
+
+// Key for a part and bin pair. Tab sorts below every printable character.
+fn key_of(part: str, bin: str) -> str {
+    return "${part}\t${bin}"
+}
+
+fn solve(book_text: str, count_text: str) needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    let book_qty: Map<str, i64> = Map.new()
+    let book_cost: Map<str, i64> = Map.new()
+    let book_keys: Vec<str> = Vec.new()
+    for raw in book_text.split("\n") {
+        let line = raw.trim()
+        if line.len() == 0 {
+            continue
+        }
+        let f = line.split(",")
+        let part = f[0].trim()
+        if part == "part" {
+            continue
+        }
+        let bin = f[1].trim()
+        let key = key_of(part, bin)
+        book_qty.insert(key.clone(), std.num.parse_i64(f[2].trim())?)
+        book_cost.insert(key.clone(), std.num.parse_i64(f[3].trim())?)
+        book_keys.push(key)
+    }
+
+    let count_total: Map<str, i64> = Map.new()
+    let count_keys: Vec<str> = Vec.new()
+    for raw in count_text.split("\n") {
+        let line = raw.trim()
+        if line.len() == 0 {
+            continue
+        }
+        let f = line.split(",")
+        let part = f[0].trim()
+        if part == "part" {
+            continue
+        }
+        let bin = f[1].trim()
+        let key = key_of(part, bin)
+        let q = std.num.parse_i64(f[2].trim())?
+        if count_total.contains_str(key) {
+            let old = count_total.get(key) ?? 0
+            count_total.insert(key, old + q)
+        } else {
+            count_total.insert(key.clone(), q)
+            count_keys.push(key)
+        }
+    }
+
+    // Sort records: known values as "pad\tpart\tbin\tline", unknown as "part\tbin\tline".
+    let known: Vec<str> = Vec.new()
+    let unknown: Vec<str> = Vec.new()
+    let net: i64 = 0
+    for key in count_keys {
+        let kp = key.split("\t")
+        let part = kp[0]
+        let bin = kp[1]
+        let c = count_total.get(key) ?? 0
+        if book_qty.contains_str(key) {
+            let b = book_qty.get(key) ?? 0
+            let d = c - b
+            if d != 0 {
+                let cost = book_cost.get(key) ?? 0
+                let v = d * cost
+                net = net + v
+                let a = v
+                if v < 0 {
+                    a = 0 - v
+                }
+                let line = "${part},${bin},${b},${c},${d},${money(v)}"
+                known.push("${pad19(9223372036854775807 - a)}\t${part}\t${bin}\t${line}")
+            }
+        } else {
+            if c != 0 {
+                let line = "${part},${bin},0,${c},${c},?"
+                unknown.push("${part}\t${bin}\t${line}")
+            }
+        }
+    }
+
+    known.sort()
+    unknown.sort()
+
+    for s in known {
+        let p = s.split("\t")
+        std.sys.Stdio.write_out("${p[3]}\n")?
+    }
+    for s in unknown {
+        let p = s.split("\t")
+        std.sys.Stdio.write_out("${p[2]}\n")?
+    }
+
+    let uncounted: i64 = 0
+    for k in book_keys {
+        if count_total.contains_str(k) == false {
+            uncounted = uncounted + 1
+        }
+    }
+
+    std.sys.Stdio.write_out("net ${money(net)}\n")?
+    std.sys.Stdio.write_out("uncounted ${uncounted}\n")?
+}
+
+fn main() needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    let book_text = std.sys.Fs.read_text("book.csv")?
+    let count_text = std.sys.Fs.read_text("count.csv")?
+    solve(book_text, count_text)?
+}

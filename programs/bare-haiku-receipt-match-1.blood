@@ -1,0 +1,125 @@
+namespace app
+
+struct Order {
+    po: str,
+    line: i64,
+    qty: i64,
+}
+
+fn money(c: i64) -> str {
+    let a: i64 = c
+    let sign: str = ""
+    if c < 0 {
+        a = -c
+        sign = "-"
+    }
+    let d: i64 = a / 100
+    let r: i64 = a % 100
+    let rs: str = "$r"
+    if r < 10 {
+        rs = "0$r"
+    }
+    return "$sign$d.$rs"
+}
+
+fn num(s: str) -> i64 fails { std.Malformed, std.Overflow } {
+    return std.num.parse_i64(s)?
+}
+
+fn solve(rt: str, it: str) needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    // Received quantity per order line.
+    let left: Map<str, i64> = Map.new()
+    let orders: Vec<Order> = Vec.new()
+    let idx: i64 = 0
+    for raw in rt.lines() {
+        let row: str = raw.trim()
+        if idx > 0 && row.len() > 0 {
+            let f: Vec<str> = row.split(",")
+            let po: str = f[0].trim()
+            let line: i64 = num(f[1].trim())?
+            let qty: i64 = num(f[2].trim())?
+            let key: str = "$po|$line"
+            if left.contains(key) {
+                let cur: i64 = left.get(key) ?? 0
+                left.insert(key, cur + qty)
+            } else {
+                left.insert(key, qty)
+                orders.push(Order { po: po, line: line, qty: 0 })
+            }
+        }
+        idx = idx + 1
+    }
+
+    // Match invoices in file order.
+    let nm: i64 = 0
+    let am: i64 = 0
+    let ns: i64 = 0
+    let as_: i64 = 0
+    let nn: i64 = 0
+    let an: i64 = 0
+    let iidx: i64 = 0
+    for raw in it.lines() {
+        let row: str = raw.trim()
+        if iidx > 0 && row.len() > 0 {
+            let f: Vec<str> = row.split(",")
+            let inv: str = f[0].trim()
+            let po: str = f[1].trim()
+            let line: i64 = num(f[2].trim())?
+            let qty: i64 = num(f[3].trim())?
+            let amt: i64 = num(f[4].trim())?
+            let key: str = "$po|$line"
+            let have: i64 = left.get(key) ?? 0
+            let status: str = ""
+            if have <= 0 {
+                status = "no receipt"
+                nn = nn + 1
+                an = an + amt
+            } else if have >= qty {
+                left.insert(key, have - qty)
+                status = "matched"
+                nm = nm + 1
+                am = am + amt
+            } else {
+                let miss: i64 = qty - have
+                left.insert(key, 0)
+                status = "short $miss"
+                ns = ns + 1
+                as_ = as_ + amt
+            }
+            std.sys.Stdio.write_out("$inv: $status\n")?
+        }
+        iidx = iidx + 1
+    }
+
+    let s1: str = money(am)
+    let s2: str = money(as_)
+    let s3: str = money(an)
+    std.sys.Stdio.write_out("matched $nm $s1\n")?
+    std.sys.Stdio.write_out("short $ns $s2\n")?
+    std.sys.Stdio.write_out("no receipt $nn $s3\n")?
+
+    // Order lines with stock left over.
+    let rem: Vec<Order> = Vec.new()
+    for o in orders {
+        let po: str = o.po.clone()
+        let ln: i64 = o.line
+        let key: str = "$po|$ln"
+        let q: i64 = left.get(key) ?? 0
+        if q > 0 {
+            rem.push(Order { po: po, line: ln, qty: q })
+        }
+    }
+    rem.sort_by(|a, b| a.po.cmp(b.po).then(a.line.cmp(b.line)))
+    for o in rem {
+        let po: str = o.po
+        let ln: i64 = o.line
+        let q: i64 = o.qty
+        std.sys.Stdio.write_out("left $po $ln $q\n")?
+    }
+}
+
+fn main() needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    let rt: str = std.sys.Fs.read_text("receipts.csv")?
+    let it: str = std.sys.Fs.read_text("invoices.csv")?
+    solve(rt, it)?
+}

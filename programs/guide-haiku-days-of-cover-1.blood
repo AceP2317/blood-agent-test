@@ -1,0 +1,157 @@
+namespace app
+
+/// One part line from `stock.csv`: its plain description and the two figures its cover needs.
+/// `stock` is `on_hand` with negatives counted as 0; `rate` is `daily_use`.
+pub struct Part { part: str, desc: str, stock: u64, rate: u64 }
+
+/// The sign of a/b - c/d (-1, 0 or 1), for b > 0 and d > 0. It walks the continued fraction of
+/// both sides, so it only divides and takes remainders and no product can overflow.
+pub fn cmp_frac(a: u64, b: u64, c: u64, d: u64) -> i64 {
+    loop (x: u64 = a, y: u64 = b, z: u64 = c, w: u64 = d, flip: bool = false) {
+        let qx = x / y
+        let qz = z / w
+        let rx = x % y
+        let rz = z % w
+        if qx != qz {
+            break if (qx < qz) != flip { -1 } else { 1 }
+        }
+        if rx == 0 && rz == 0 {
+            break 0
+        }
+        if rx == 0 {
+            break if flip { 1 } else { -1 }
+        }
+        if rz == 0 {
+            break if flip { -1 } else { 1 }
+        }
+        // rx/y versus rz/w is the reverse of y/rx versus w/rz, so the sign flips.
+        continue(y, rx, w, rz, !flip)
+    }
+}
+
+/// The index of the first comma at or after `from`, or the length of `s` when there is none.
+pub fn find_comma(s: str, from: u64) -> u64 {
+    let n = s.len()
+    loop (i: u64 = from) {
+        if i >= n {
+            break n
+        } else if s.byte(i) == ',' {
+            break i
+        } else {
+            continue(i + 1)
+        }
+    }
+}
+
+/// The index of the closing quote of a quoted field whose text starts at `from`. A doubled
+/// quote is skipped as part of the text. Returns the length of `s` if the quote never closes.
+pub fn find_close(s: str, from: u64) -> u64 {
+    let n = s.len()
+    loop (i: u64 = from) {
+        if i >= n {
+            break n
+        } else if s.byte(i) == '"' {
+            if i + 1 < n && s.byte(i + 1) == '"' {
+                continue(i + 2)
+            } else {
+                break i
+            }
+        } else {
+            continue(i + 1)
+        }
+    }
+}
+
+/// The text of the unquoted field that starts at `from`, up to the next comma (or the end).
+pub fn field_from(s: str, from: u64) -> str {
+    let e = find_comma(s, from)
+    if from >= e {
+        ""
+    } else {
+        s[from..e].clone()
+    }
+}
+
+/// Parse one data line `part,description,on_hand,daily_use`. Only the description may be quoted.
+pub fn parse_part(ln: str) -> Part fails { std.Malformed, std.Overflow } {
+    let n = ln.len()
+    let c1 = find_comma(ln, 0)
+    let part = ln[0..c1].clone()
+    let p = c1 + 1
+    let quoted = p < n && ln.byte(p) == '"'
+    let (desc, dc) = if quoted {
+        let close = find_close(ln, p + 1)
+        (ln[p + 1..close].clone().replace("\"\"", "\""), find_comma(ln, close + 1))
+    } else {
+        (field_from(ln, p), find_comma(ln, p))
+    }
+    let on_text = field_from(ln, dc + 1)
+    let rate_text = field_from(ln, find_comma(ln, dc + 1) + 1)
+    let on = std.num.parse_i64(on_text.trim())?
+    let rate = std.num.parse_i64(rate_text.trim())?
+    Part {
+        part,
+        desc,
+        stock: if on < 0 { 0 } else { on.to_u64() },
+        rate: if rate < 0 { 0 } else { rate.to_u64() },
+    }
+}
+
+/// The cover in tenths of a day, cut (not rounded): floor(10 * stock / rate). Needs rate > 0.
+/// It is `10 * whole + digit`, where `digit` counts the tenths k (1 to 9) with k/10 <= rest/rate.
+pub fn tenths(stock: u64, rate: u64) -> u64 {
+    let whole = stock / rate
+    let rest = stock % rate
+    let digit: u64 = 0
+    for k in 1..10 {
+        if cmp_frac(k, 10, rest, rate) <= 0 {
+            digit += 1
+        }
+    }
+    whole * 10 + digit
+}
+
+/// The report for the text of `stock.csv`: the parts with a cover under 10 days, least cover
+/// first (ties by part), then the count line.
+pub fn report(text: str) -> str fails { std.Malformed, std.Overflow } {
+    let lines = text.lines()
+    let rows: Vec<Part> = []
+    // Line 0 is the header.
+    for i in 1..lines.len() {
+        if !lines[i].is_empty() {
+            rows.push(parse_part(lines[i])?)
+        }
+    }
+    let total = rows.len()
+    let hits: Vec<Part> = []
+    for r in move rows {
+        if r.rate > 0 && cmp_frac(r.stock, r.rate, 10, 1) < 0 {
+            hits.push(r)
+        }
+    }
+    hits.sort_by { a, b =>
+        let s = cmp_frac(a.stock, a.rate, b.stock, b.rate)
+        if s < 0 {
+            std.Ordering.Less
+        } else if s > 0 {
+            std.Ordering.Greater
+        } else {
+            std.text.cmp(a.part, b.part)
+        }
+    }
+    let count = hits.len()
+    let out = ""
+    for h in hits {
+        let t = tenths(h.stock, h.rate)
+        out.push("${h.part}|${h.desc}|${t / 10}.${t % 10}\n")
+    }
+    out.push("$count of $total parts under 10 days\n")
+    out
+}
+
+pub fn main() fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    provide { std.sys.Host } {
+        let text = std.sys.Fs.read_text("stock.csv")?
+        std.sys.Stdio.write_out(report(text)?)?
+    }
+}

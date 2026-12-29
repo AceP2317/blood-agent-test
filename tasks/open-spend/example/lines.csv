@@ -1,0 +1,9 @@
+po,line,vendor,qty,unit_price,status
+P1001,1,V104,10,2.5,open
+P1001,2, V104 ,3,0.0015,open
+
+P1002,1,V101,1,25,open
+P1003,1,V101,4,9.99,closed
+P1004,1,V107,5,0.001,open
+P1005,1,V109,2,12.5000, open
+P1006,1,V120,7,1.10,canceled

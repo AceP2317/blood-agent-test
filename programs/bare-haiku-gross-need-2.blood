@@ -1,0 +1,138 @@
+namespace app
+
+fn main() needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let bom_text = std.sys.Fs.read_text("bom.csv")?
+    let dem_text = std.sys.Fs.read_text("demand.csv")?
+
+    let ids: Map<str, u64> = Map.new()
+    let names: Vec<str> = Vec.new()
+
+    // bom edges: ep[e] contains eq[e] of ec[e]
+    let ep: Vec<u64> = Vec.new()
+    let ec: Vec<u64> = Vec.new()
+    let eq: Vec<i64> = Vec.new()
+
+    let blines = bom_text.split("\n")
+    let nb = blines.len()
+    for li in 1..nb {
+        let line = blines[li].trim()
+        if line.len() > 0 {
+            let f = line.split(",")
+            let pn = f[0].trim()
+            let cn = f[1].trim()
+            let q = f[2].trim().parse_i64() ?? 0
+            if ids.contains_str(pn) == false {
+                ids.insert(pn.clone(), names.len())
+                names.push(pn.clone())
+            }
+            if ids.contains_str(cn) == false {
+                ids.insert(cn.clone(), names.len())
+                names.push(cn.clone())
+            }
+            ep.push(ids.get(pn) ?? 0)
+            ec.push(ids.get(cn) ?? 0)
+            eq.push(q)
+        }
+    }
+
+    // demand rows
+    let dlines = dem_text.split("\n")
+    let nd = dlines.len()
+    let dq_id: Vec<u64> = Vec.new()
+    let dq_q: Vec<i64> = Vec.new()
+    for li in 1..nd {
+        let line = dlines[li].trim()
+        if line.len() > 0 {
+            let f = line.split(",")
+            let pn = f[0].trim()
+            let q = f[1].trim().parse_i64() ?? 0
+            if ids.contains_str(pn) == false {
+                ids.insert(pn.clone(), names.len())
+                names.push(pn.clone())
+            }
+            dq_id.push(ids.get(pn) ?? 0)
+            dq_q.push(q)
+        }
+    }
+
+    let n = names.len()
+    let head: Vec<i64> = Vec.new()
+    let indeg: Vec<i64> = Vec.new()
+    let total: Vec<i64> = Vec.new()
+    let lvl: Vec<i64> = Vec.new()
+    for i in 0..n {
+        head.push(-1)
+        indeg.push(0)
+        total.push(0)
+        lvl.push(-1)
+    }
+
+    let ne = ep.len()
+    let nxt: Vec<i64> = Vec.new()
+    for e in 0..ne {
+        nxt.push(-1)
+    }
+    for e in 0..ne {
+        let p = ep[e]
+        let c = ec[e]
+        nxt[e] = head[p]
+        head[p] = e.to_i64()
+        indeg[c] = indeg[c] + 1
+    }
+
+    let nq = dq_id.len()
+    for k in 0..nq {
+        let d = dq_id[k]
+        total[d] = total[d] + dq_q[k]
+        lvl[d] = 0
+    }
+
+    // Kahn topological order: parents before children
+    let order: Vec<u64> = Vec.new()
+    for i in 0..n {
+        if indeg[i] == 0 {
+            order.push(i)
+        }
+    }
+    let qh: u64 = 0
+    while qh < order.len() {
+        let p = order[qh]
+        qh = qh + 1
+        let e: i64 = head[p]
+        while e != -1 {
+            let eu = e.to_u64()
+            let c = ec[eu]
+            total[c] = total[c] + total[p] * eq[eu]
+            if lvl[p] >= 0 {
+                if lvl[p] + 1 > lvl[c] {
+                    lvl[c] = lvl[p] + 1
+                }
+            }
+            indeg[c] = indeg[c] - 1
+            if indeg[c] == 0 {
+                order.push(c)
+            }
+            e = nxt[eu]
+        }
+    }
+
+    // purchased (never a parent) and reached by the demand
+    let outs: Vec<str> = Vec.new()
+    for i in 0..n {
+        if head[i] == -1 {
+            if lvl[i] >= 0 {
+                outs.push(names[i].clone())
+            }
+        }
+    }
+    outs.sort()
+    let no = outs.len()
+    for k in 0..no {
+        let nm = outs[k]
+        let id = ids.get(nm) ?? 0
+        let t = total[id]
+        let l = lvl[id]
+        let line = "${nm},${t},${l}\n"
+        std.sys.Stdio.write_out(line)?
+    }
+}

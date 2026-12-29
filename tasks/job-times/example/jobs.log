@@ -1,0 +1,9 @@
+2027-02-28 23:58:10 START nightly-sync id=41
+2027-02-28 23:59:00 START load-orders id=42
+2027-02-28 23:59:30 INFO worker START requested
+2027-03-01 00:01:15 END id=41 status=ok
+2027-03-01 00:02:00 START load-orders id=41
+2027-03-01 00:02:30 END id=42 status=fail
+2027-03-01 00:03:00 END id=42 status=ok
+2027-03-01 00:04:00 START archive id=41
+2027-03-01 00:05:00 WARN slow disk id=41

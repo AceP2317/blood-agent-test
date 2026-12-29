@@ -1,0 +1,6 @@
+part,bin,qty,unit_cost_cents
+M1,A-1,10,5
+M1,A-2,20,1250
+M2,A-1,7,5
+M3,B-4,3,900
+M4,B-1,6,100

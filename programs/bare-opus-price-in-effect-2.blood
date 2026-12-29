@@ -1,0 +1,185 @@
+namespace app
+
+struct Row {
+    part: str,
+    from: i64,
+    qty: i64,
+    price: i64,
+    idx: i64,
+}
+
+fn digits(s: str, sep: str) -> i64 fails { std.Malformed, std.Overflow } {
+    std.text.parse_i64(std.text.replace(s, sep, ""))?
+}
+
+fn row_less(a: Row, b: Row) -> bool {
+    if a.part != b.part {
+        return a.part < b.part
+    }
+    if a.from != b.from {
+        return a.from < b.from
+    }
+    if a.qty != b.qty {
+        return a.qty < b.qty
+    }
+    a.idx < b.idx
+}
+
+fn row_order(a: Row, b: Row) -> std.Ordering {
+    if row_less(a, b) {
+        return std.Ordering.Less
+    }
+    if row_less(b, a) {
+        return std.Ordering.Greater
+    }
+    std.Ordering.Equal
+}
+
+fn money(v: i64) -> str {
+    let sign = ""
+    let a: i64 = v
+    if a < 0 {
+        sign = "-"
+        a = 0 - a
+    }
+    let whole: i64 = a / 100
+    let cents: i64 = a % 100
+    if cents < 10 {
+        return "${sign}${whole}.0${cents}"
+    }
+    "${sign}${whole}.${cents}"
+}
+
+// Number of rows whose (part, from) is at most (part, date).
+fn upper(rows: Vec<Row>, part: str, date: i64) -> u64 {
+    let lo: u64 = 0
+    let hi: u64 = rows.len()
+    while lo < hi {
+        let mid: u64 = (lo + hi) / 2
+        let after = rows[mid].part > part || (rows[mid].part == part && rows[mid].from > date)
+        if after {
+            hi = mid
+        } else {
+            lo = mid + 1
+        }
+    }
+    lo
+}
+
+// Greatest position below `end` whose min_qty is at most q, plus one; 0 if none.
+// `tree` holds minimums: the leaves start at `size`, node k covers 2k and 2k+1.
+fn last_fit(tree: Vec<i64>, size: u64, end: u64, q: i64) -> u64 {
+    if end == 0 {
+        return 0
+    }
+    let k: u64 = size + end - 1
+    while tree[k] > q {
+        // Go to the nearest subtree on the left.
+        while k % 2 == 0 {
+            k = k / 2
+        }
+        if k == 1 {
+            return 0
+        }
+        k = k - 1
+    }
+    while k < size {
+        k = 2 * k + 1
+        if tree[k] > q {
+            k = k - 1
+        }
+    }
+    k - size + 1
+}
+
+// The output, one string per line.
+fn solve(ptext: str, otext: str) -> Vec<str> fails { std.Malformed, std.Overflow } {
+    let rows: Vec<Row> = Vec.new()
+    let n: i64 = 0
+    for raw in std.text.split(ptext, "\n") {
+        let line = std.text.trim(raw)
+        n = n + 1
+        if n > 1 && line != "" {
+            let f = std.text.split(line, ",")
+            rows.push(Row {
+                part: f[0].clone(),
+                from: digits(f[1], "-")?,
+                qty: digits(f[2], " ")?,
+                price: digits(f[3], ".")?,
+                idx: n,
+            })
+        }
+    }
+    // The row that applies is the last eligible one in this order.
+    rows.sort_by(|a, b| row_order(a, b))
+
+    let size: u64 = 1
+    while size < rows.len() {
+        size = size * 2
+    }
+    let tree: Vec<i64> = Vec.new()
+    let i: u64 = 0
+    while i < 2 * size {
+        tree.push(9223372036854775807)
+        i = i + 1
+    }
+    i = 0
+    while i < rows.len() {
+        tree[size + i] = rows[i].qty
+        i = i + 1
+    }
+    i = size - 1
+    while i > 0 {
+        let l: i64 = tree[2 * i]
+        let r: i64 = tree[2 * i + 1]
+        if l < r {
+            tree[i] = l
+        } else {
+            tree[i] = r
+        }
+        i = i - 1
+    }
+
+    let out: Vec<str> = Vec.new()
+    let total: i64 = 0
+    let unpriced: i64 = 0
+    n = 0
+    for raw in std.text.split(otext, "\n") {
+        let line = std.text.trim(raw)
+        n = n + 1
+        if n > 1 && line != "" {
+            let f = std.text.split(line, ",")
+            let date: i64 = digits(f[2], "-")?
+            let q: i64 = digits(f[3], " ")?
+            let pos: u64 = last_fit(tree, size, upper(rows, f[1], date), q)
+            if pos > 0 && rows[pos - 1].part == f[1] {
+                let price: i64 = rows[pos - 1].price
+                let ext: i64 = price * q
+                total = total + ext
+                out.push("${f[0]},${f[1]},${money(price)},${money(ext)}\n")
+            } else {
+                unpriced = unpriced + 1
+                out.push("${f[0]},${f[1]},none,none\n")
+            }
+        }
+    }
+    out.push("total ${money(total)}\n")
+    out.push("unpriced ${unpriced}\n")
+    out
+}
+
+fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    let ptext = std.sys.Fs.read_text("prices.csv")?
+    let otext = std.sys.Fs.read_text("orders.csv")?
+    let out = solve(ptext, otext)?
+    let chunk: Vec<str> = Vec.new()
+    for line in out {
+        chunk.push(line.clone())
+        if chunk.len() == 100 {
+            std.sys.Stdio.write_out(std.text.join(chunk, ""))?
+            chunk = Vec.new()
+        }
+    }
+    std.sys.Stdio.write_out(std.text.join(chunk, ""))?
+    0
+}

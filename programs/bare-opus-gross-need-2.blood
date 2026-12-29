@@ -1,0 +1,116 @@
+namespace app
+
+fn main() -> () needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    let bom = std.sys.Fs.read_text("bom.csv")?
+    let demand = std.sys.Fs.read_text("demand.csv")?
+    // Marks "no part" and "no edge".
+    let none: u64 = 4000000000
+    let ids: Map<str, u64> = Map.new()
+    let names: Vec<str> = []
+    // Per part: first outgoing edge, unprocessed incoming edges, quantity, level.
+    let head: Vec<u64> = []
+    let indeg: Vec<i64> = []
+    let total: Vec<i64> = []
+    let level: Vec<i64> = []
+    // Per edge: next edge of the same parent, child, quantity.
+    let next: Vec<u64> = []
+    let child: Vec<u64> = []
+    let qty: Vec<i64> = []
+
+    let first = true
+    for line in bom.split("\n") {
+        let row = line.trim()
+        if first || row == "" {
+            first = false
+            continue
+        }
+        let f = row.split(",")
+        let ends: Vec<u64> = []
+        for k in 0..2 {
+            let name = f[k].trim()
+            let id = ids.get(name) ?? none
+            if id == none {
+                id = names.len()
+                ids.insert(name.clone(), id)
+                names.push(name.clone())
+                head.push(none)
+                indeg.push(0)
+                total.push(0)
+                level.push(-1)
+            }
+            ends.push(id)
+        }
+        let p = ends[0]
+        let c = ends[1]
+        next.push(head[p])
+        head[p] = child.len()
+        child.push(c)
+        qty.push(f[2].trim().parse_i64()?)
+        indeg[c] = indeg[c] + 1
+    }
+
+    first = true
+    for line in demand.split("\n") {
+        let row = line.trim()
+        if first || row == "" {
+            first = false
+            continue
+        }
+        let f = row.split(",")
+        let name = f[0].trim()
+        let id = ids.get(name) ?? none
+        if id == none {
+            id = names.len()
+            ids.insert(name.clone(), id)
+            names.push(name.clone())
+            head.push(none)
+            indeg.push(0)
+            total.push(0)
+            level.push(-1)
+        }
+        total[id] = total[id] + f[1].trim().parse_i64()?
+        level[id] = 0
+    }
+
+    // Visit every part after all of its parents.
+    let order: Vec<u64> = []
+    for i in 0..names.len() {
+        if indeg[i] == 0 {
+            order.push(i)
+        }
+    }
+    let at: u64 = 0
+    while at < order.len() {
+        let p = order[at]
+        at = at + 1
+        let e = head[p]
+        while e != none {
+            let c = child[e]
+            if level[p] >= 0 {
+                total[c] = total[c] + total[p] * qty[e]
+                if level[p] + 1 > level[c] {
+                    level[c] = level[p] + 1
+                }
+            }
+            indeg[c] = indeg[c] - 1
+            if indeg[c] == 0 {
+                order.push(c)
+            }
+            e = next[e]
+        }
+    }
+
+    let wanted: Vec<str> = []
+    for i in 0..names.len() {
+        if head[i] == none && level[i] >= 0 {
+            wanted.push(names[i].clone())
+        }
+    }
+    wanted.sort()
+    let out = ""
+    for name in wanted {
+        let i = ids.get(name) ?? none
+        out.push("${name},${total[i]},${level[i]}\n")
+    }
+    std.sys.Stdio.write_out(out)?
+}

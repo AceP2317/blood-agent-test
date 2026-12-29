@@ -1,0 +1,129 @@
+namespace app
+
+fn intern(mut ids: Map<str, u64>, mut names: Vec<str>, s: str) -> u64 {
+    let found = ids.get(s) ?? names.len()
+    if found == names.len() {
+        ids.insert(s.clone(), found)
+        names.push(s.clone())
+    }
+    found
+}
+
+fn main() -> () needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.Overflow, std.NotFound } {
+    let ids: Map<str, u64> = Map.new()
+    let names: Vec<str> = []
+    let src: Vec<u64> = []
+    let dst: Vec<u64> = []
+    let qty: Vec<i64> = []
+
+    let bom = std.sys.Fs.read_text("bom.csv")?
+    let first = true
+    for line in std.text.split(bom, "\n") {
+        let t = std.text.trim(line)
+        if !first && t != "" {
+            let f = std.text.split(t, ",")
+            let p = intern(mut ids, mut names, std.text.trim(f[0]))
+            let c = intern(mut ids, mut names, std.text.trim(f[1]))
+            src.push(p)
+            dst.push(c)
+            qty.push(std.text.parse_i64(std.text.trim(f[2]))?)
+        }
+        first = false
+    }
+
+    let want: Vec<u64> = []
+    let want_qty: Vec<i64> = []
+    let demand = std.sys.Fs.read_text("demand.csv")?
+    first = true
+    for line in std.text.split(demand, "\n") {
+        let t = std.text.trim(line)
+        if !first && t != "" {
+            let f = std.text.split(t, ",")
+            let p = intern(mut ids, mut names, std.text.trim(f[0]))
+            want.push(p)
+            want_qty.push(std.text.parse_i64(std.text.trim(f[1]))?)
+        }
+        first = false
+    }
+
+    // Per part: total needed, deepest level (-1 = not reached),
+    // unprocessed incoming rows, and first outgoing row + 1 (0 = none).
+    let total: Vec<i64> = []
+    let level: Vec<i64> = []
+    let waiting: Vec<u64> = []
+    let head: Vec<u64> = []
+    for n in names {
+        total.push(0)
+        level.push(-1)
+        waiting.push(0)
+        head.push(0)
+    }
+    let next: Vec<u64> = []
+    let e: u64 = 0
+    while e < src.len() {
+        let p = src[e]
+        let c = dst[e]
+        next.push(head[p])
+        head[p] = e + 1
+        waiting[c] = waiting[c] + 1
+        e = e + 1
+    }
+    let w: u64 = 0
+    while w < want.len() {
+        let p = want[w]
+        total[p] = total[p] + want_qty[w]
+        level[p] = 0
+        w = w + 1
+    }
+
+    // Topological order: a part is handled once all its parents are.
+    let queue: Vec<u64> = []
+    let k: u64 = 0
+    while k < names.len() {
+        if waiting[k] == 0 {
+            queue.push(k)
+        }
+        k = k + 1
+    }
+    let at: u64 = 0
+    while at < queue.len() {
+        let p = queue[at]
+        let r = head[p]
+        while r != 0 {
+            let c = dst[r - 1]
+            if level[p] >= 0 {
+                total[c] = total[c] + total[p] * qty[r - 1]
+                if level[p] + 1 > level[c] {
+                    level[c] = level[p] + 1
+                }
+            }
+            waiting[c] = waiting[c] - 1
+            if waiting[c] == 0 {
+                queue.push(c)
+            }
+            r = next[r - 1]
+        }
+        at = at + 1
+    }
+
+    let bought: Vec<str> = []
+    k = 0
+    while k < names.len() {
+        if head[k] == 0 && level[k] >= 0 {
+            bought.push(names[k].clone())
+        }
+        k = k + 1
+    }
+    bought.sort()
+
+    let out: Vec<str> = []
+    for n in bought {
+        let id = ids.get(n)?
+        out.push("${n},${total[id]},${level[id]}\n")
+        if out.len() == 100 {
+            std.sys.Stdio.write_out(std.text.join(out, ""))?
+            out = []
+        }
+    }
+    std.sys.Stdio.write_out(std.text.join(out, ""))?
+}

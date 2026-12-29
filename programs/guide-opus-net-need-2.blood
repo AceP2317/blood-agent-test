@@ -1,0 +1,142 @@
+namespace app
+
+/// Every part by a dense id, with its need, its stock and its child rows as a linked list.
+pub struct Plan {
+    ids: Map<str, u64>
+    names: Vec<str>
+    gross: Vec<u64>
+    stock: Vec<u64>
+    /// Rows of `bom.csv` that name the part as the child and are not yet applied.
+    waiting: Vec<u64>
+    /// First child row of the part, plus 1; 0 ends the list.
+    first_row: Vec<u64>
+    row_child: Vec<u64>
+    row_qty: Vec<u64>
+    row_next: Vec<u64>
+}
+
+/// The id of `name`, added when it is new.
+priv fn part_id(mut p: Plan, name: str) -> u64 {
+    if p.ids.lookup(name) is .Some(id) {
+        return id
+    }
+    let id = p.names.len()
+    p.ids.insert(name.clone(), id)
+    p.names.push(name.clone())
+    p.gross.push(0)
+    p.stock.push(0)
+    p.waiting.push(0)
+    p.first_row.push(0)
+    id
+}
+
+/// The fields of each row after the header; blank lines are skipped.
+priv fn rows(text: str) -> Vec<Vec<str>> {
+    let out: Vec<Vec<str>> = []
+    let header = true
+    for line in text.lines() {
+        if header {
+            header = false
+        } else {
+            let l = line.trim()
+            if !l.is_empty() {
+                out.push(l.split(","))
+            }
+        }
+    }
+    out
+}
+
+priv fn solve(bom: str, stock: str, demand: str) -> str fails { std.Malformed, std.Overflow } {
+    let p = Plan {
+        ids: Map.new(), names: [], gross: [], stock: [], waiting: [], first_row: [],
+        row_child: [], row_qty: [], row_next: [],
+    }
+    for r in rows(bom) {
+        let parent = part_id(mut p, r[0].trim())
+        let child = part_id(mut p, r[1].trim())
+        let qty = std.num.parse_u64(r[2].trim())?
+        p.row_child.push(child)
+        p.row_qty.push(qty)
+        p.row_next.push(p.first_row[parent])
+        p.first_row[parent] = p.row_child.len()
+        p.waiting[child] += 1
+    }
+    for r in rows(stock) {
+        let id = part_id(mut p, r[0].trim())
+        p.stock[id] = std.num.parse_u64(r[1].trim())?
+    }
+    for r in rows(demand) {
+        let id = part_id(mut p, r[0].trim())
+        p.gross[id] += std.num.parse_u64(r[1].trim())?
+    }
+
+    // A part is ready once every row above it has added its need.
+    let n = p.names.len()
+    let ready: Vec<u64> = []
+    for i in 0..n {
+        if p.waiting[i] == 0 {
+            ready.push(i)
+        }
+    }
+    let net: Vec<u64> = Vec.filled(n, 0)
+    let at: u64 = 0
+    while at < ready.len() {
+        let id = ready[at]
+        at += 1
+        if p.gross[id] > p.stock[id] {
+            net[id] = p.gross[id] - p.stock[id]
+        }
+        let need = net[id]
+        let row = p.first_row[id]
+        while row != 0 {
+            let child = p.row_child[row - 1]
+            if need > 0 {
+                p.gross[child] += need * p.row_qty[row - 1]
+            }
+            p.waiting[child] -= 1
+            if p.waiting[child] == 0 {
+                ready.push(child)
+            }
+            row = p.row_next[row - 1]
+        }
+    }
+
+    let order: Vec<u64> = []
+    for i in 0..n {
+        if p.gross[i] > 0 {
+            order.push(i)
+        }
+    }
+    order.sort_by { a, b => p.names[a].cmp(p.names[b]) }
+    let out = ""
+    for id in order {
+        let g = p.gross[id]
+        let left = net[id]
+        out.push("${p.names[id]} gross $g stock ${g - left} net $left\n")
+    }
+    out
+}
+
+pub fn main()-> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    try {
+        let bom = std.sys.Fs.read_text("bom.csv")?
+        let stock = std.sys.Fs.read_text("stock.csv")?
+        let demand = std.sys.Fs.read_text("demand.csv")?
+        std.sys.Stdio.write_out(solve(bom, stock, demand)?)?
+        0
+    } catch {
+        std.sys.IoError { path, .. } => {
+            std.sys.Stdio.eprintln("I/O error: $path")
+            1
+        },
+        std.Malformed { .. } => {
+            std.sys.Stdio.eprintln("malformed input")
+            2
+        },
+        std.Overflow {} => {
+            std.sys.Stdio.eprintln("number too large")
+            2
+        },
+    }
+}

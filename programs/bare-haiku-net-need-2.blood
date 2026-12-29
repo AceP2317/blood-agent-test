@@ -1,0 +1,173 @@
+namespace app
+
+fn main() needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    let ids: Map<str, u64> = Map.new()
+    let names: Vec<str> = Vec.new()
+
+    let bom = std.sys.Fs.read_text("bom.csv")?
+    let stock_txt = std.sys.Fs.read_text("stock.csv")?
+    let demand_txt = std.sys.Fs.read_text("demand.csv")?
+
+    let ep: Vec<u64> = Vec.new()
+    let ec: Vec<u64> = Vec.new()
+    let eq: Vec<i64> = Vec.new()
+    for line in bom.split("\n") {
+        let l = line.trim()
+        if l.len() == 0 {
+            continue
+        }
+        let f = l.split(",")
+        if f[0].trim() == "parent" {
+            continue
+        }
+        let pname = f[0].trim()
+        let p = ids.get(pname) ?? names.len()
+        if p == names.len() {
+            ids.insert(pname.clone(), p)
+            names.push(pname.clone())
+        }
+        let cname = f[1].trim()
+        let c = ids.get(cname) ?? names.len()
+        if c == names.len() {
+            ids.insert(cname.clone(), c)
+            names.push(cname.clone())
+        }
+        let q = std.num.parse_i64(f[2].trim())?
+        ep.push(p)
+        ec.push(c)
+        eq.push(q)
+    }
+
+    let st_id: Vec<u64> = Vec.new()
+    let st_q: Vec<i64> = Vec.new()
+    for line in stock_txt.split("\n") {
+        let l = line.trim()
+        if l.len() == 0 {
+            continue
+        }
+        let f = l.split(",")
+        if f[0].trim() == "part" {
+            continue
+        }
+        let sname = f[0].trim()
+        let s = ids.get(sname) ?? names.len()
+        if s == names.len() {
+            ids.insert(sname.clone(), s)
+            names.push(sname.clone())
+        }
+        st_id.push(s)
+        st_q.push(std.num.parse_i64(f[1].trim())?)
+    }
+
+    let dm_id: Vec<u64> = Vec.new()
+    let dm_q: Vec<i64> = Vec.new()
+    for line in demand_txt.split("\n") {
+        let l = line.trim()
+        if l.len() == 0 {
+            continue
+        }
+        let f = l.split(",")
+        if f[0].trim() == "part" {
+            continue
+        }
+        let dname = f[0].trim()
+        let d = ids.get(dname) ?? names.len()
+        if d == names.len() {
+            ids.insert(dname.clone(), d)
+            names.push(dname.clone())
+        }
+        dm_id.push(d)
+        dm_q.push(std.num.parse_i64(f[1].trim())?)
+    }
+
+    let n: u64 = names.len()
+    let m: u64 = ep.len()
+
+    let gross: Vec<i64> = Vec.new()
+    let stock: Vec<i64> = Vec.new()
+    let indeg: Vec<i64> = Vec.new()
+    let head: Vec<u64> = Vec.new()
+    let netv: Vec<i64> = Vec.new()
+    let i: u64 = 0
+    while i < n {
+        gross.push(0)
+        stock.push(0)
+        indeg.push(0)
+        head.push(m)
+        netv.push(0)
+        i = i + 1
+    }
+
+    let nxt: Vec<u64> = Vec.new()
+    let to: Vec<u64> = Vec.new()
+    let k: u64 = 0
+    while k < m {
+        let p = ep[k]
+        let c = ec[k]
+        to.push(c)
+        nxt.push(head[p])
+        head[p] = k
+        indeg[c] = indeg[c] + 1
+        k = k + 1
+    }
+
+    let j: u64 = 0
+    while j < st_id.len() {
+        stock[st_id[j]] = st_q[j]
+        j = j + 1
+    }
+
+    j = 0
+    while j < dm_id.len() {
+        gross[dm_id[j]] = gross[dm_id[j]] + dm_q[j]
+        j = j + 1
+    }
+
+    let queue: Vec<u64> = Vec.new()
+    i = 0
+    while i < n {
+        if indeg[i] == 0 {
+            queue.push(i)
+        }
+        i = i + 1
+    }
+
+    let qh: u64 = 0
+    while qh < queue.len() {
+        let u = queue[qh]
+        qh = qh + 1
+        let net = gross[u] - stock[u]
+        if net < 0 {
+            net = 0
+        }
+        netv[u] = net
+        let e = head[u]
+        while e != m {
+            let v = to[e]
+            gross[v] = gross[v] + net * eq[e]
+            indeg[v] = indeg[v] - 1
+            if indeg[v] == 0 {
+                queue.push(v)
+            }
+            e = nxt[e]
+        }
+    }
+
+    let outs: Vec<str> = Vec.new()
+    i = 0
+    while i < n {
+        if gross[i] > 0 {
+            outs.push(names[i].clone())
+        }
+        i = i + 1
+    }
+    outs.sort()
+
+    for nm in outs {
+        let id = ids.get(nm) ?? 0
+        let g = gross[id]
+        let nn = netv[id]
+        let s = g - nn
+        std.sys.Stdio.write_out("${nm} gross ${g} stock ${s} net ${nn}\n")?
+    }
+}

@@ -1,0 +1,101 @@
+namespace app
+
+// One group of log entries that share a level and a shape.
+struct Group { count: u64, level: str, shape: str }
+
+// Index of the first byte equal to `c` at or after `from`, or the length of `s` when there is none.
+fn index_of(s: str, c: u8, from: u64) -> u64 {
+    let i = from
+    while i < s.len() && s.byte(i) != c {
+        i += 1
+    }
+    i
+}
+
+// Turn a message into its shape: each quoted span becomes "*", each run of digits becomes #.
+// A quote with no later quote stays as it is.
+fn shape(msg: str) -> str {
+    let n = msg.len()
+    let out = ""
+    let i: u64 = 0
+    let in_digits = false
+    while i < n {
+        let b = msg.byte(i)
+        if b == '"' {
+            let close = index_of(msg, '"', i + 1)
+            if close < n {
+                out.push("\"*\"")
+                i = close + 1
+            } else {
+                std.text.push_byte(mut out, b)
+                i += 1
+            }
+            in_digits = false
+        } else if b >= '0' && b <= '9' {
+            if !in_digits {
+                out.push("#")
+            }
+            in_digits = true
+            i += 1
+        } else {
+            std.text.push_byte(mut out, b)
+            in_digits = false
+            i += 1
+        }
+    }
+    out
+}
+
+// Pad the count on the left with spaces to a width of 5.
+fn pad_count(c: u64) -> str {
+    let s = "${c}"
+    let out = ""
+    while out.len() + s.len() < 5 {
+        out.push(" ")
+    }
+    out.push(s)
+    out
+}
+
+pub fn report(text: str) -> str {
+    let counts: Map<str, u64> = Map.new()
+    for line in text.lines() {
+        let sp1 = index_of(line, ' ', 0)
+        if sp1 < line.len() {
+            let sp2 = index_of(line, ' ', sp1 + 1)
+            let level = "${line[sp1 + 1..sp2]}"
+            if level != "INFO" {
+                let msg = if sp2 < line.len() { "${line[sp2 + 1..]}" } else { "" }
+                let key = "${level} ${shape(msg)}"
+                let old = counts.lookup(key) ?? 0
+                counts.insert(key, old + 1)
+            }
+        }
+    }
+    let groups: Vec<Group> = []
+    counts.for_each { k, c =>
+        let p = index_of(k, ' ', 0)
+        groups.push(Group { count: c, level: "${k[0..p]}", shape: "${k[p + 1..]}" })
+    }
+    groups.sort_by { a, b =>
+        b.count.cmp(a.count).then(a.shape.cmp(b.shape)).then(a.level.cmp(b.level))
+    }
+    let out = ""
+    let top: u64 = 5
+    let n = std.num.min(groups.len(), top)
+    for i in 0..n {
+        out.push("${pad_count(groups[i].count)} ${groups[i].level} ${groups[i].shape}\n")
+    }
+    out
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    try {
+        let text = std.sys.Fs.read_text("app.log")?
+        std.sys.Stdio.write_out(report(text))?
+        0
+    } catch {
+        std.sys.IoError { .. } => 1,
+        std.Malformed { .. } => 1,
+    }
+}

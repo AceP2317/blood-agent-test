@@ -1,0 +1,173 @@
+namespace app
+
+/// The bom as dense part indexes: `names[i]` is part `i`, and each bom row is one edge.
+struct Graph {
+    ids: Map<str, u64>
+    names: Vec<str>
+    has_parent: Vec<bool>
+    ep: Vec<u64>
+    ec: Vec<u64>
+    eqty: Vec<u64>
+}
+
+/// One line of the answer.
+struct Need {
+    name: str
+    qty: u64
+    level: u64
+}
+
+/// Index of `name`, adding the part when it is new.
+priv fn Graph.intern(mut g: Graph, name: str) -> u64 {
+    let found = g.ids.lookup(name)
+    if found is .Some(i) {
+        i
+    } else {
+        let i = g.names.len()
+        g.ids.insert(name.clone(), i)
+        g.names.push(name.clone())
+        g.has_parent.push(false)
+        i
+    }
+}
+
+/// Records one bom row: `parent` contains `qty` of `child`.
+priv fn Graph.add_row(mut g: Graph, parent: str, child: str, qty: u64) {
+    let p = g.intern(parent)
+    let c = g.intern(child)
+    g.has_parent[p] = true
+    g.ep.push(p)
+    g.ec.push(c)
+    g.eqty.push(qty)
+}
+
+/// Reads the rows of `bom.csv`, skipping the header and blank lines.
+priv fn read_bom(text: str) -> Graph fails { std.Malformed, std.Overflow } {
+    let g = Graph { ids: Map.new(), names: [], has_parent: [], ep: [], ec: [], eqty: [] }
+    for line in text.lines() {
+        let f = line.split(",")
+        if f.len() == 3 && f[0].trim() != "parent" {
+            g.add_row(f[0].trim(), f[1].trim(), std.num.parse_u64(f[2].trim())?)
+        }
+    }
+    g
+}
+
+/// Computes the purchased parts the demand reaches, as `part,qty,level` lines.
+priv fn solve(bom: str, demand: str) -> str fails { std.Malformed, std.Overflow } {
+    let g = read_bom(bom)?
+    let dpart: Vec<u64> = []
+    let dqty: Vec<u64> = []
+    for line in demand.lines() {
+        let f = line.split(",")
+        if f.len() == 2 && f[0].trim() != "part" {
+            dpart.push(g.intern(f[0].trim()))
+            dqty.push(std.num.parse_u64(f[1].trim())?)
+        }
+    }
+
+    let n = g.names.len()
+    let m = g.ep.len()
+
+    // Demanded quantity per part, before any bom expansion.
+    let direct: Vec<u64> = Vec.filled(n, 0)
+    for i in 0..dpart.len() {
+        let p = dpart[i]
+        let q = dqty[i]
+        direct[p] += q
+    }
+
+    // Children of each part in compressed form: children of part p are
+    // achild[start[p] .. start[p + 1]], with their quantities in aqty.
+    let start: Vec<u64> = Vec.filled(n + 1, 0)
+    for e in 0..m {
+        let p1 = g.ep[e] + 1
+        start[p1] += 1
+    }
+    for i in 0..n {
+        let prev = start[i]
+        start[i + 1] += prev
+    }
+    let pos: Vec<u64> = start.clone()
+    let achild: Vec<u64> = Vec.filled(m, 0)
+    let aqty: Vec<u64> = Vec.filled(m, 0)
+    let indeg: Vec<u64> = Vec.filled(n, 0)
+    for e in 0..m {
+        let p = g.ep[e]
+        let c = g.ec[e]
+        let k = pos[p]
+        achild[k] = c
+        aqty[k] = g.eqty[e]
+        pos[p] = k + 1
+        indeg[c] += 1
+    }
+
+    // Topological order (parents before children) by Kahn's method.
+    let order: Vec<u64> = []
+    for v in 0..n {
+        if indeg[v] == 0 {
+            order.push(v)
+        }
+    }
+    let head: u64 = 0
+    while head < order.len() {
+        let u = order[head]
+        head += 1
+        let k = start[u]
+        let end = start[u + 1]
+        while k < end {
+            let c = achild[k]
+            indeg[c] -= 1
+            if indeg[c] == 0 {
+                order.push(c)
+            }
+            k += 1
+        }
+    }
+
+    // Total needed per part (`cnt`) and longest path from a demanded part (`lvl`).
+    // Parts with cnt 0 are not reached, so they never pass anything on.
+    let cnt = direct
+    let lvl: Vec<u64> = Vec.filled(n, 0)
+    for j in 0..order.len() {
+        let u = order[j]
+        let here = cnt[u]
+        if here > 0 {
+            let depth = lvl[u] + 1
+            let k = start[u]
+            let end = start[u + 1]
+            while k < end {
+                let c = achild[k]
+                let add = here * aqty[k]
+                cnt[c] += add
+                if depth > lvl[c] {
+                    lvl[c] = depth
+                }
+                k += 1
+            }
+        }
+    }
+
+    // Purchased parts are those never a parent; print the reached ones by name.
+    let out: Vec<Need> = []
+    for i in 0..n {
+        if !g.has_parent[i] && cnt[i] > 0 {
+            out.push(Need { name: g.names[i].clone(), qty: cnt[i], level: lvl[i] })
+        }
+    }
+    out.sort_by { a, b => a.name.cmp(b.name) }
+
+    let s = ""
+    for x in out {
+        s.push("${x.name},${x.qty},${x.level}\n")
+    }
+    s
+}
+
+pub fn main() fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    provide { std.sys.Host } {
+        let bom = std.sys.Fs.read_text("bom.csv")?
+        let demand = std.sys.Fs.read_text("demand.csv")?
+        std.sys.Stdio.write_out(solve(bom, demand)?)?
+    }
+}

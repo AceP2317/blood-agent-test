@@ -1,0 +1,95 @@
+namespace app
+
+/// A run that has started and not yet ended: its job name and start time in seconds.
+pub struct Run { name: str, start: i64 }
+
+/// Per-job totals: runs started, runs ended, runs ended with `fail`, longest ended run in seconds.
+pub struct Stats { started: u64, finished: u64, failed: u64, longest: i64 }
+
+/// Reads a string of decimal digits as a number.
+fn digits(s: str) -> i64 {
+    loop (i: u64 = 0, acc: i64 = 0) {
+        if i >= s.len() { break acc }
+        continue(i + 1, acc * 10 + (s.byte(i) - 48).to_i64())
+    }
+}
+
+/// Days since a fixed epoch for a civil date (proleptic Gregorian). Only differences are used.
+fn days_from_civil(y0: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y0 - 1 } else { y0 }
+    let era = y / 400
+    let yoe = y - era * 400
+    let mp = if m > 2 { m - 3 } else { m + 9 }
+    let doy = (153 * mp + 2) / 5 + d - 1
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    era * 146097 + doe
+}
+
+/// Seconds for a `YYYY-MM-DD` date and `HH:MM:SS` time.
+fn stamp(date: str, time: str) -> i64 {
+    let d = date.split("-")
+    let t = time.split(":")
+    let days = days_from_civil(digits(d[0]), digits(d[1]), digits(d[2]))
+    days * 86400 + digits(t[0]) * 3600 + digits(t[1]) * 60 + digits(t[2])
+}
+
+/// Takes a job's stats out of the map, or zeros if it has none.
+fn take_stats(mut stats: Map<str, Stats>, name: str) -> Stats {
+    match stats.remove(name) {
+        .Some(s) => s,
+        .None => Stats { started: 0, finished: 0, failed: 0, longest: 0 },
+    }
+}
+
+/// Builds the report text from the whole log.
+pub fn report(text: str) -> str {
+    let open: Map<str, Run> = Map.new()
+    let stats: Map<str, Stats> = Map.new()
+    let names: Vec<str> = []
+    let stray: u64 = 0
+    for raw in text.lines() {
+        let p = raw.trim().split(" ")
+        if p.len() >= 5 && p[2] == "START" && p[4].starts_with("id=") {
+            if !stats.contains(p[3]) {
+                names.push(p[3].clone())
+            }
+            let s = take_stats(mut stats, p[3])
+            s.started += 1
+            stats.insert(p[3].clone(), s)
+            open.remove(p[4])
+            open.insert(p[4].clone(), Run { name: p[3].clone(), start: stamp(p[0], p[1]) })
+        } else if p.len() >= 5 && p[2] == "END" && p[3].starts_with("id=") {
+            if open.remove(p[3]) is .Some(run) {
+                let dur = stamp(p[0], p[1]) - run.start
+                let s = take_stats(mut stats, run.name)
+                s.finished += 1
+                if p[4] == "status=fail" { s.failed += 1 }
+                if dur > s.longest { s.longest = dur }
+                stats.insert(run.name.clone(), s)
+            } else {
+                stray += 1
+            }
+        }
+    }
+    names.sort()
+    let out = ""
+    for name in names {
+        let s = take_stats(mut stats, name)
+        let ls = if s.finished == 0 { "-" } else { "${s.longest}" }
+        let un = s.started - s.finished
+        out.push("${name} finished=${s.finished} failed=${s.failed} longest=${ls} unfinished=${un}\n")
+    }
+    out.push("stray ends: ${stray}\n")
+    out
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    try {
+        let text = std.sys.Fs.read_text("jobs.log")?
+        std.sys.Stdio.write_out(report(text))?
+        0
+    } catch {
+        std.sys.IoError { .. } => 1,
+        std.Malformed { .. } => 1,
+    }
+}

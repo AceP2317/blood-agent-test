@@ -1,0 +1,207 @@
+namespace app
+
+/// Every part seen in `bom.csv`, numbered in order of first appearance.
+priv struct Parts {
+    ids: Map<str, u64>
+    names: Vec<str>
+}
+
+priv fn part_id(mut p: Parts, name: str) -> u64 {
+    if p.ids.get_view_str(name) is .Some(v) {
+        return v
+    }
+    let id = p.names.len()
+    p.ids.insert(name.clone(), id)
+    p.names.push(name.clone())
+    id
+}
+
+/// The digits of `s` as one integer, skipping everything else, so `12.50` is 1250.
+/// Wraps: a final cost that fits is right whatever the steps on the way to it did.
+@overflow(wrap)
+priv fn digits(s: str) -> i64 {
+    let n: i64 = 0
+    let negative = false
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c == '-' {
+            negative = true
+        } else if c >= '0' && c <= '9' {
+            n = n * 10 + (c - '0').to_i64()
+        }
+    }
+    if negative { 0 - n } else { n }
+}
+
+@overflow(wrap)
+priv fn add_scaled(total: i64, qty: i64, cost: i64) -> i64 {
+    total + qty * cost
+}
+
+@overflow(wrap)
+priv fn push_cents(mut out: std.bytes.Bytes, cents: i64) {
+    let size = cents.to_u64()
+    if cents < 0 {
+        out.push_byte('-')
+        size = 0 - size
+    }
+    out.push_u64(size / 100)
+    out.push_byte('.')
+    let rest = size % 100
+    if rest < 10 {
+        out.push_byte('0')
+    }
+    out.push_u64(rest)
+}
+
+priv fn count_bits(x: u64) -> u64 {
+    let n: u64 = 0
+    let v = x
+    while v != 0 {
+        v = v & (v - 1)
+        n += 1
+    }
+    n
+}
+
+pub fn solve(bom: str, costs: str) -> std.bytes.Bytes fails { NotFound } {
+    let parts = Parts { ids: Map.new(), names: [] }
+    let parents: Vec<u64> = []
+    let children: Vec<u64> = []
+    let qtys: Vec<i64> = []
+    let rows = bom.lines()
+    for i in 1..rows.len() {
+        if !rows[i].is_empty() {
+            let a = rows[i].split_once(",")?
+            let b = a.after.split_once(",")?
+            parents.push(part_id(mut parts, a.before))
+            children.push(part_id(mut parts, b.before))
+            qtys.push(digits(b.after))
+        }
+    }
+    let n = parts.names.len()
+    let edges = parents.len()
+
+    // Rows still waiting for their child, per parent; made parts have at least one.
+    let waiting: Vec<u64> = Vec.filled(n, 0)
+    for p in parents {
+        waiting[p] += 1
+    }
+    let made: Vec<bool> = Vec.filled(n, false)
+    for p in parents {
+        made[p] = true
+    }
+
+    let cost: Vec<i64> = Vec.filled(n, 0)
+    let known: Vec<bool> = Vec.filled(n, false)
+    let cost_rows = costs.lines()
+    for i in 1..cost_rows.len() {
+        if !cost_rows[i].is_empty() {
+            let kv = cost_rows[i].split_once(",")?
+            if parts.ids.get_view_str(kv.before) is .Some(id) {
+                if !made[id] && !kv.after.is_empty() {
+                    cost[id] = digits(kv.after)
+                    known[id] = true
+                }
+            }
+        }
+    }
+
+    // One bit per purchased part with no cost, one row of `words` words per part that needs it.
+    let missing: u64 = 0
+    let bit: Vec<u64> = Vec.filled(n, 0)
+    let made_count: u64 = 0
+    let slot: Vec<u64> = Vec.filled(n, 0)
+    for id in 0..n {
+        if made[id] {
+            slot[id] = made_count
+            made_count += 1
+        } else if !known[id] {
+            bit[id] = missing
+            missing += 1
+        }
+    }
+    let words = (missing + 63) / 64
+    let sets: Vec<u64> = Vec.filled(made_count * words, 0)
+
+    // The rows of each child, as linked lists; `edges` ends a list.
+    let head: Vec<u64> = Vec.filled(n, edges)
+    let next: Vec<u64> = Vec.filled(edges, edges)
+    for e in 0..edges {
+        next[e] = head[children[e]]
+        head[children[e]] = e
+    }
+
+    // Children before parents. What never becomes ready has a loop in its tree.
+    let queue: Vec<u64> = []
+    for id in 0..n {
+        if !made[id] {
+            queue.push(id)
+        }
+    }
+    let at: u64 = 0
+    while at < queue.len() {
+        let c = queue[at]
+        at += 1
+        let e = head[c]
+        while e < edges {
+            let p = parents[e]
+            let to = slot[p] * words
+            if made[c] {
+                let from = slot[c] * words
+                for k in 0..words {
+                    let more = sets[from + k]
+                    sets[to + k] |= more
+                }
+            } else if !known[c] {
+                let one: u64 = 1
+                sets[to + bit[c] / 64] |= one << (bit[c] % 64)
+            }
+            cost[p] = add_scaled(cost[p], qtys[e], cost[c])
+            waiting[p] -= 1
+            if waiting[p] == 0 {
+                queue.push(p)
+            }
+            e = next[e]
+        }
+    }
+
+    let order: Vec<u64> = []
+    for id in 0..n {
+        if made[id] {
+            order.push(id)
+        }
+    }
+    order.sort_by { a, b => parts.names[a].cmp(parts.names[b]) }
+
+    let out = std.bytes.Bytes.new()
+    for id in order {
+        out.push_str(parts.names[id])
+        if waiting[id] > 0 {
+            out.push_str(" loop\n")
+        } else {
+            let lacking: u64 = 0
+            for k in 0..words {
+                lacking += count_bits(sets[slot[id] * words + k])
+            }
+            if lacking > 0 {
+                out.push_str(" incomplete ")
+                out.push_u64(lacking)
+            } else {
+                out.push_byte(' ')
+                push_cents(mut out, cost[id])
+            }
+            out.push_byte('\n')
+        }
+    }
+    out
+}
+
+pub fn main() fails { std.sys.IoError, std.Malformed, NotFound } {
+    provide { std.sys.Host } {
+        let bom = std.sys.Fs.read_text("bom.csv")?
+        let costs = std.sys.Fs.read_text("costs.csv")?
+        let out = solve(bom, costs)?
+        std.sys.Stdio.write_out(out)?
+    }
+}
